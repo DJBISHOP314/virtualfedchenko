@@ -23,7 +23,8 @@ const defs={
  widthMinus:[50,1,250,1,'Negative pulse width (ms)'],
  offsetPlus:[0,-200,200,.1,'Positive pulse center from BDC (ms)'],
  offsetMinus:[0,-200,200,.1,'Negative pulse center from BDC (ms)'],
- suspensionQ:[100000,10,1e9,1,'Suspension Q (loss only)']
+ suspensionQ:[100000,10,1e9,1,'Suspension Q (loss only)'],
+ compensation:[0,0,100,.1,'Circular-error compensation (%)']
 };
 function atmosphere(p){const T=p.temperature+273.15,pressure=p.pressure*100;
  const sat=611.21*Math.exp((18.678-p.temperature/234.5)*(p.temperature/(257.14+p.temperature)));
@@ -36,7 +37,7 @@ function temperature(p,initial,dt){return p.thermalTau===0?p.temperature:p.tempe
 function config(s){const p=s.p,T0=s.initial?.T??p.temperature,nom=model(p,temperature(p,T0,0));return {p,T0,w:nom.w,block:TAU/nom.w,step:TAU/nom.w/512};}
 function copy(x){return {...x,windows:x.windows.map(w=>({...w}))};}
 function pulse(p,dir,c){if(!p.drive)return null;let plus=dir>0,mag=plus?p.torquePlus:p.torqueMinus,width=(plus?p.widthPlus:p.widthMinus)/1000,offset=(plus?p.offsetPlus:p.offsetMinus)/1000;return mag?{dir,start:c+offset-width/2,end:c+offset+width/2,torque:dir*mag/1000}:null;}
-function initial(s,c){const p=c.p,T=temperature(p,c.T0,0),m=model(p,T),prior=s.initial,theta=prior?.theta??0,v=prior?.v??(Math.sqrt(2*m.K*(1-Math.cos(p.amp*D))/m.I)),ph=((Math.atan2(theta,v/m.w)%TAU)+TAU)%TAU,half=PI/m.w*(1+(Math.hypot(theta,v/m.w)**2)/16),rel=ph/PI,dir=rel<1?-1:1,next=(Math.ceil(rel+1e-10)-rel)*half;
+function initial(s,c){const p=c.p,T=temperature(p,c.T0,0),m=model(p,T),prior=s.initial,theta=prior?.theta??0,v=prior?.v??(Math.sqrt(2*potential(p,m,p.amp*D)/m.I)),ph=((Math.atan2(theta,v/m.w)%TAU)+TAU)%TAU,half=PI/m.w*(1+(1-p.compensation/100)*(Math.hypot(theta,v/m.w)**2)/16),rel=ph/PI,dir=rel<1?-1:1,next=(Math.ceil(rel+1e-10)-rel)*half;
  let x={t:0,theta,v,T,phase:prior?.phase??ph,half,windows:[],lastCross:null,lastPos:null,peak:Math.abs(theta),loss:0,energyInt:0,elapsed:0,measurement:null};
  const previousDir=-dir,previous=pulse(p,previousDir,next-half),following=pulse(p,dir,next);
  if(previous&&previous.end>0)x.windows.push(previous);if(following)x.windows.push(following);
@@ -44,13 +45,14 @@ function initial(s,c){const p=c.p,T=temperature(p,c.T0,0),m=model(p,T),prior=s.i
  if(Math.abs(theta)<1e-13&&v>0){x.lastCross=0;x.lastPos=0;}
  return x;}
 function driveAt(x,t){let torque=0;for(const w of x.windows)if(t>=w.start&&t<w.end)torque+=w.torque;return torque;}
+function potential(p,m,a){const c=p.compensation/100;return m.K*((1-c)*2*Math.sin(a/2)**2+c*a*a/2);}
 function derivatives(p,m,T,theta,v,torque){
  let speed=m.L*v,re=m.rho*2*m.R*Math.abs(speed)/m.mu,F=0;
  if(m.rho>0&&re>0){F=re<1000?6*PI*m.mu*m.R*speed*(1+.15*re**.687):.5*m.rho*.44*m.A*Math.abs(speed)*speed;}
  const drag=F*m.L,loss=m.b*v*v+drag*v;
  const Tdot=p.thermalTau?(p.temperature-T)/p.thermalTau:0;
  const Idot=2*p.bobMass*(m.L*p.length*m.ar+.4*m.R*m.R*m.ab/(1+m.ab*(T-20)))*Tdot;
- return [(torque-m.K*Math.sin(theta)-m.b*v-drag-Idot*v)/m.I,loss,.5*m.I*v*v+m.K*(1-Math.cos(theta))];
+ const c=p.compensation/100,restoring=m.K*((1-c)*Math.sin(theta)+c*theta);return [(torque-restoring-m.b*v-drag-Idot*v)/m.I,loss,.5*m.I*v*v+potential(p,m,theta)];
 }
 function step(x,h,c,emit){
  const p=c.p,t=x.t,T=temperature(p,c.T0,t+h/2),m=model(p,T),u=driveAt(x,t+h/2),a=x.theta,v=x.v;
@@ -97,6 +99,6 @@ function state(s,t){const c=cache(s),dt=Math.max(0,t-s.t),k=Math.floor(dt/c.cfg.
  return {...a,t:dt,theta,v,T:temperature(c.cfg.p,c.cfg.T0,dt),phase:a.phase+f*(b.phase-a.phase),measurement:b.measurement&&b.measurement.t<=dt?b.measurement:a.measurement};}
 function sample(s,t){const x=state(s,t),m=x.measurement,torque=driveAt(x,x.t)*1000,dir=x.v>=0;return{t,angle:x.theta/D,velocity:x.v/D,torque,amp:m?.amp??NaN,f:m?.f??NaN,q:m?.q??NaN,rate:m?86400*(m.f/.5-1):NaN,phase:x.phase,delay:dir?s.p.offsetPlus:s.p.offsetMinus,temperature:x.T,sense:x.v/D*10};}
 function cycles(s,end){const c=cache(s),dt=Math.max(0,end-s.t);ensure(c,Math.ceil(dt/c.cfg.block));return c.cycles.slice(0,before(c.cycles,dt)+1).map(z=>({...z,t:z.t+s.t}));}
-function initialFrom(s,t,p,adjust){const x=state(s,t);if(adjust){const m=model(p,x.T),phase=Math.atan2(x.theta,x.v/m.w),a=p.amp*D;x.theta=a*Math.sin(phase);x.v=Math.sign(Math.cos(phase))*Math.sqrt(Math.max(0,2*m.K*(Math.cos(x.theta)-Math.cos(a))/m.I));}return{theta:x.theta,v:x.v,T:x.T,phase:x.phase};}
+function initialFrom(s,t,p,adjust){const x=state(s,t);if(adjust){const m=model(p,x.T),phase=Math.atan2(x.theta,x.v/m.w),a=p.amp*D;x.theta=a*Math.sin(phase);x.v=Math.sign(Math.cos(phase))*Math.sqrt(Math.max(0,2*(potential(p,m,a)-potential(p,m,x.theta))/m.I));}return{theta:x.theta,v:x.v,T:x.T,phase:x.phase};}
 root.VFPhysical={defs,bobMaterials,rodMaterials,atmosphere,model,sample,cycles,initialFrom,state,block:s=>cache(s).cfg.block};
 })(typeof window!=='undefined'?window:globalThis);
