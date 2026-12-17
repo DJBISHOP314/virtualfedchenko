@@ -3,10 +3,10 @@
 <style>
 *{box-sizing:border-box}html,body{margin:0;min-height:100%;background:#101922;color:#e1e8ef;font:14px system-ui}body{height:100vh;display:flex;flex-direction:column;padding:12px;gap:10px}header,.row{display:flex;align-items:center;flex-wrap:wrap;gap:9px}header{justify-content:space-between}h1{font-size:19px;margin:0}small,.muted{color:#aebfcc}button,select,input{background:#223542;color:#e1e8ef;border:1px solid #4b6374;border-radius:5px;font:inherit;padding:6px 8px}button{cursor:pointer}button:hover{background:#3b596b}button:disabled,input:disabled{opacity:.45}input[type=number]{width:126px}input[type=range]{flex:1;min-width:80px;accent-color:#8ed4e2}label{display:flex;align-items:center;gap:6px;white-space:nowrap}.controls{display:flex;flex-direction:column;gap:8px;border:1px solid #344a58;background:#182630;padding:10px;border-radius:8px}.cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}.cards div{border:1px solid #344a58;background:#182630;padding:8px;border-radius:6px;min-width:0}.number{display:block;color:#8ee0e9;font:600 clamp(13px,2vw,21px) system-ui;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.plotbox{position:relative;flex:1;min-height:160px;border:1px solid #344a58;background:#121d26;border-radius:8px;overflow:hidden}canvas{display:block;width:100%;height:100%;position:absolute;inset:0}footer{font-size:12px;line-height:1.5}.status{color:#a3d7e3}.spacer{flex:1}#range{font-variant-numeric:tabular-nums}@media(max-width:570px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}body{padding:7px;gap:7px}label{white-space:normal}.controls{padding:7px}.number{font-size:15px}} 
 </style></head><body>
-<header><div><h1>MicroSet monitor</h1><small>Virtual Fedchenko · simulated BDC timing</small></div><span id="status" class="status" role="status">Connecting…</span></header>
+<header><div><h1>MicroSet monitor</h1><small>Virtual Fedchenko · simulated BDC timing · 0.7.4</small></div><span id="status" class="status" role="status">Connecting…</span></header>
 <div class="controls">
 <div class="row"><label>Center <select id="centerMode"><option value="mean">Visible average</option><option value="target">Target</option></select></label><label>Target (bps) <input type="number" id="target" min="0.000001" max="100" step="any" value="1.000000000" disabled></label><label>± range (bps) <input type="number" id="range" min="0.000000001" max="100" step="any" value="0.001"></label><button id="zoomIn" title="Halve the vertical half-range">Zoom +</button><button id="zoomOut" title="Double the vertical half-range">Zoom −</button><button id="fit">Auto fit</button></div>
-<div class="row"><label>Average (beats) <input type="number" id="avg" min="1" max="1000" step="1" value="1" style="width:76px"></label><label>Time span <select id="span"><option value="60">1 minute</option><option value="300">5 minutes</option><option value="1800">30 minutes</option><option value="3600">1 hour</option><option value="21600">6 hours</option><option value="86400">24 hours</option><option value="0" selected>Entire run</option></select></label><label><input type="checkbox" id="follow" checked> Follow latest</label><label><input type="checkbox" id="points" checked> Points</label><span class="spacer"></span><button id="csv">Export beats CSV</button></div>
+<div class="row"><label>Average (beats) <input type="number" id="avg" min="1" max="1000" step="1" value="1" style="width:76px"></label><label>Time span <select id="span"><option value="60">1 minute</option><option value="300">5 minutes</option><option value="1800">30 minutes</option><option value="3600">1 hour</option><option value="21600">6 hours</option><option value="86400">24 hours</option><option value="0" selected>Entire run</option></select></label><label><input type="checkbox" id="follow" checked> Follow latest</label><label>Plot style <select id="plotStyle"><option value="line">Line</option><option value="bars">Bars</option></select></label><label><input type="checkbox" id="points" checked> Points</label><span class="spacer"></span><button id="csv">Export beats CSV</button></div>
 <div class="row"><small>Time position</small><input id="scrub" aria-label="End of displayed time window" type="range" min="0" max="1" step="any" value="0" disabled><small id="timePosition">0 s</small></div></div>
 <div class="cards"><div><small>Latest (bps)</small><span id="latest" class="number">—</span></div><div><small>Visible average (bps)</small><span id="mean" class="number">—</span></div><div><small>Visible SD (bps)</small><span id="sd" class="number">—</span></div><div><small>Visible / recorded beats</small><span id="count" class="number">0 / 0</span></div></div>
 <div class="plotbox" id="plotbox"><canvas id="plot" aria-label="Measured beats per second against simulated elapsed time"></canvas></div>
@@ -49,12 +49,12 @@ function view(){
 function timeFmt(s){if(s>=86400)return(s/86400).toFixed(3)+' d';if(s>=3600)return(s/3600).toFixed(3)+' h';if(s>=60)return(s/60).toFixed(2)+' min';return s.toFixed(s<10?2:1)+' s';}
 function fmt(x){return Number.isFinite(x)?x.toFixed(9):'—';}
 function draw(){
- dirty=false;const v=view(),range=halfRange(),cv=$('plot'),rect=$('plotbox').getBoundingClientRect(),w=Math.max(1,rect.width),h=Math.max(1,rect.height),dpr=window.devicePixelRatio||1;
- $('status').textContent=connection;$('target').disabled=$('centerMode').value!=='target';$('scrub').max=Math.max(end,.001);$('scrub').disabled=$('follow').checked;if($('follow').checked)$('scrub').value=end;$('timePosition').textContent=timeFmt(v.hi);
+ dirty=false;const v=view(),range=halfRange(),bars=$('plotStyle').value==='bars',cv=$('plot'),rect=$('plotbox').getBoundingClientRect(),w=Math.max(1,rect.width),h=Math.max(1,rect.height),dpr=window.devicePixelRatio||1;
+ $('status').textContent=connection;$('points').disabled=bars;$('target').disabled=$('centerMode').value!=='target';$('scrub').max=Math.max(end,.001);$('scrub').disabled=$('follow').checked;if($('follow').checked)$('scrub').value=end;$('timePosition').textContent=timeFmt(v.hi);
  $('latest').textContent=fmt(v.all.at(-1)?.bps);$('mean').textContent=fmt(v.mean);$('sd').textContent=Number.isFinite(v.sd)?v.sd.toExponential(3):'—';$('count').textContent=v.visible.length.toLocaleString()+' / '+total.toLocaleString();
  let off=0;for(let p of v.visible)if(Math.abs(p.bps-v.center)>range)off++;
  $('clip').textContent=(off?' '+off.toLocaleString()+' visible-time points outside vertical range. Use Auto fit or Zoom −.':'')+(clippedHistory?' Monitor retains the latest '+MAX.toLocaleString()+' beat records.':'');
- $('detail').textContent='Center '+fmt(v.center)+' bps · ±'+range.toPrecision(4)+' bps · '+avgCount()+'-beat average · simulated time. A seconds pendulum = 1 bps (0.5 Hz).';
+ $('detail').textContent='Center '+fmt(v.center)+' bps · ±'+range.toPrecision(4)+' bps · '+avgCount()+'-beat average · simulated time. '+(bars?'Bar tops are measured values; base is the lower plot limit. ':'')+'A seconds pendulum = 1 bps (0.5 Hz).';
  cv.width=Math.round(w*dpr);cv.height=Math.round(h*dpr);const g=cv.getContext('2d');g.scale(dpr,dpr);
  const L=w<440?104:117,R=Math.max(L+1,w-14),T=23,B=Math.max(T+1,h-46),xspan=Math.max(v.hi-v.lo,1e-6),X=t=>L+(t-v.lo)/xspan*(R-L),Y=b=>T+(v.center+range-b)/(2*range)*(B-T);
  g.font='11px system-ui';g.lineWidth=1;const digits=clamp(Math.ceil(-Math.log10(range))+2,4,12);
@@ -63,15 +63,30 @@ function draw(){
  g.fillStyle='#b6c8d5';g.textAlign='left';g.fillText('Beats per second',L,14);g.textAlign='center';g.fillText('Simulated elapsed time',(L+R)/2,h-8);
  if(!v.visible.length){g.fillStyle='#aebfcc';g.textAlign='center';g.fillText('Waiting for measured beat intervals / averaging window',(L+R)/2,(T+B)/2);return;}
  g.save();g.beginPath();g.rect(L,T,R-L,B-T);g.clip();g.strokeStyle='#83dce9';g.fillStyle='#83dce9';g.lineWidth=1.1;
- // Draw every visible point; if dense, vertical excursions remain visible instead of averaging them away.
- g.beginPath();let prev=null;for(const p of v.visible){let x=X(p.t),y=Y(p.bps);if(!prev||prev.gap!==p.gap)g.moveTo(x,y);else g.lineTo(x,y);prev=p;}g.stroke();
- if($('points').checked&&v.visible.length<Math.max(1000,w*3)){for(const p of v.visible){g.fillStyle=avgCount()===1&&p.dir<0?'#e7b46c':'#83dce9';g.beginPath();g.arc(X(p.t),Y(p.bps),2.2,0,2*Math.PI);g.fill();}}
+ // Both styles use precisely the same data, axis and averaging. Bars rise from
+ // the lower plot bound, not zero; a point below the bound has no visible bar.
+ const color=p=>avgCount()===1&&p.dir<0?'#e7b46c':'#83dce9';
+ if(bars){
+  for(let i=0;i<v.visible.length;i++){
+   const p=v.visible[i],x=X(p.t),y=Y(p.bps);
+   if(y>=B)continue;
+   const prev=i>0&&v.visible[i-1].gap===p.gap?X(v.visible[i-1].t):null;
+   const next=i+1<v.visible.length&&v.visible[i+1].gap===p.gap?X(v.visible[i+1].t):null;
+   const spacing=Math.min(prev===null?Infinity:x-prev,next===null?Infinity:next-x);
+   const width=Math.max(1,Math.min(16,Number.isFinite(spacing)?spacing*.8:6));
+   g.fillStyle=color(p);const top=Math.max(T,y);g.fillRect(x-width/2,top,width,B-top);
+  }
+ }else{
+  // Retain every visible point, including dense vertical excursions.
+  g.beginPath();let prev=null;for(const p of v.visible){let x=X(p.t),y=Y(p.bps);if(!prev||prev.gap!==p.gap)g.moveTo(x,y);else g.lineTo(x,y);prev=p;}g.stroke();
+  if($('points').checked&&v.visible.length<Math.max(1000,w*3)){for(const p of v.visible){g.fillStyle=color(p);g.beginPath();g.arc(X(p.t),Y(p.bps),2.2,0,2*Math.PI);g.fill();}}
+ }
  g.restore();
 }
 function setRange(x){$('range').value=clamp(x,1e-9,100).toPrecision(8);dirty=true;draw();}
 $('zoomIn').onclick=()=>setRange(halfRange()/2);$('zoomOut').onclick=()=>setRange(halfRange()*2);
 $('fit').onclick=()=>{const v=view();if(!v.visible.length)return;let max=0;for(let p of v.visible)max=Math.max(max,Math.abs(p.bps-v.center));setRange(Math.max(1e-9,max*1.12));};
-for(let id of ['centerMode','target','range','avg','span','follow','points','scrub'])$(id).onchange=()=>{if(id==='avg')$('avg').value=avgCount();if(id==='range')$('range').value=halfRange();dirty=true;draw();};$('scrub').oninput=()=>{dirty=true;draw();};
+for(let id of ['centerMode','target','range','avg','span','follow','plotStyle','points','scrub'])$(id).onchange=()=>{if(id==='avg')$('avg').value=avgCount();if(id==='range')$('range').value=halfRange();dirty=true;draw();};$('scrub').oninput=()=>{dirty=true;draw();};
 $('csv').onclick=()=>{if(!raw.length)return;const a=averaged(avgCount()),n=avgCount(),csv=['simulated_time_s,beat_duration_s,direction,bps,continuity_group',...raw.map(b=>[b.t.toFixed(12),b.dt.toFixed(12),b.dir,(1/b.dt).toFixed(12),b.gap].join(','))].join('\n');let url=URL.createObjectURL(new Blob([csv],{type:'text/csv'})),link=document.createElement('a');link.href=url;link.download='microset-'+(runName||'run').replace(/[^a-z0-9_-]/gi,'_')+'-beats.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
 window.addEventListener('resize',()=>{dirty=true;draw();});if(typeof ResizeObserver!=='undefined')new ResizeObserver(()=>{dirty=true;draw();}).observe($('plotbox'));
 setInterval(poll,350);poll();
