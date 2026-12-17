@@ -1,12 +1,13 @@
-/* Virtual Fedchenko physical pendulum engine, 0.7.0. SI internally.
+/* Virtual Fedchenko physical pendulum engine, 0.7.1. SI internally.
    Numerical RK4, pulse-edge aligned; cubic Hermite waveform interpolation.
-   Model: rigid spherical bob, massless rod, uniform bob/rod temperature,
-   continuum sphere drag and viscous-equivalent suspension loss. */
+   Model: rigid composite pendulum, uniform bob/rod temperature, approximate
+   quasi-steady geometry-dependent drag, slip and added mass, viscous suspension. */
 (function(root){
 'use strict';
 const PI=Math.PI,TAU=2*PI,D=PI/180,G=9.80665;
 const bobMaterials=[['Brass',8500,19e-6],['Lead',11340,29e-6],['Tungsten',19300,4.5e-6],['Steel',7850,11.7e-6],['Aluminum',2700,23e-6],['Invar',8050,1.2e-6],['Fused silica',2200,.55e-6]];
 const rodMaterials=[['Steel',11.7e-6],['Invar',1.2e-6],['Fused silica',.55e-6],['Brass',19e-6],['Aluminum',23e-6],['Tungsten',4.5e-6],['Carbon fiber (nominal axial)',0]];
+const bobShapes=[['Sphere'],['Cylinder, axis along rod'],['Cylinder, axis normal to swing plane'],['Cylinder, axis along motion']];
 const defs={
  amp:[2,0,20,.01,'Initial / adjusted amplitude (°)'],
  length:[.9936,.25,3,.000001,'Length at 20 °C (m)'],
@@ -16,6 +17,14 @@ const defs={
  bobMaterial:[0,0,bobMaterials.length-1,1,'Bob material'],
  bobMass:[.346,.02,20,.001,'Bob mass (kg)'],
  rodMaterial:[0,0,rodMaterials.length-1,1,'Rod material'],
+ rodMass:[.266,0,10,.001,'Rod mass (kg; measured)'],
+ rodLength:[1.2192,.01,4,.0001,'Total rod length at 20 °C (m)'],
+ rodDiameter:[6.35,0,100,.01,'Rod outside diameter at 20 °C (mm)'],
+ bobShape:[1,0,bobShapes.length-1,1,'Bob geometry / orientation'],
+ bobAspect:[3.5,.1,20,.01,'Cylinder length / diameter'],
+ addedMass:[100,0,200,1,'Added air mass scale (%)'],
+ bobDrag:[100,0,200,1,'Bob drag scale (%)'],
+ rodDrag:[100,0,200,1,'Rod drag scale (%)'],
  thermalTau:[600,0,864000,1,'Thermal time constant (s)'],
  torquePlus:[.12,0,100,.001,'Positive impulse torque (mN·m)'],
  torqueMinus:[.12,0,100,.001,'Negative impulse magnitude (mN·m)'],
@@ -31,10 +40,50 @@ function atmosphere(p){const T=p.temperature+273.15,pressure=p.pressure*100;
  const vapor=Math.min(pressure,sat*p.humidity/100);
  return {rho:(pressure-vapor)/(287.058*T)+vapor/(461.495*T),mu:1.716e-5*(T/273.15)**1.5*(273.15+111)/(T+111)};
 }
-function model(p,T){const [_,density,ab]=bobMaterials[p.bobMaterial],ar=rodMaterials[p.rodMaterial][1],L=p.length*(1+ar*(T-20)),R=Math.cbrt(3*p.bobMass/(4*PI*density))*(1+ab*(T-20)),V=4*PI*R**3/3,A=PI*R*R,I=p.bobMass*(L*L+.4*R*R),air=atmosphere(p),K=(p.bobMass-air.rho*V)*G*L,w=Math.sqrt(K/I);
- return {L,R,V,A,I,K,w,b:I*w/p.suspensionQ,rho:air.rho,mu:air.mu,ar,ab};}
+// Geometry is defined at 20 C; the measured masses are independent inputs.
+// A nominal cylinder is solid with volume mass/density; its diameter follows from aspect ratio.
+// Rod mass includes the full rod. Rod air displacement and drag exclude the section inside the bob.
+function model(p,T){
+ const [_,density,ab]=bobMaterials[p.bobMaterial],ar=rodMaterials[p.rodMaterial][1],sr=1+ar*(T-20),sb=1+ab*(T-20),L=p.length*sr,M=p.bobMass,V0=M/density,shape=p.bobShape??0,aspect=p.bobAspect??3.5;
+ const R=(shape===0?Math.cbrt(3*V0/(4*PI)):Math.cbrt(V0/(2*PI*aspect)))*sb,H=shape===0?2*R:2*R*aspect,V=V0*sb**3;
+ const endOn=shape===3,axisNormal=shape===2,radial=shape===1?H/2:R,A=shape===0||endOn?PI*R*R:2*R*H;
+ const jcm=shape===0?.4*R*R:axisNormal?.5*R*R:(3*R*R+H*H)/12;
+ const mr=p.rodMass??0,lr=(p.rodLength??p.length)*sr,d=(p.rodDiameter??0)/1000*sr,area=PI*d*d/4;
+ const air=atmosphere(p),rho=air.rho,mu=air.mu;
+ const lambda=rho>0?mu/(p.pressure*100)*Math.sqrt(PI*287.058*(p.temperature+273.15)/2):Infinity;
+ const airScale=(p.addedMass??0)/100,slipAdd=D=>D>0&&rho>0?1/(1+2*lambda/D):0;
+ const cm=shape===0?.5:endOn?8*R/(3*PI*H):1; // ideal sphere / long cylinder / thin disk limit; finite cylinder approximation
+ const bobAdded=airScale*cm*rho*V*L*L*slipAdd(2*R);
+ const intervals=[],left=Math.min(lr,Math.max(0,L-radial)),right=Math.min(lr,Math.max(0,L+radial));
+ if(left>0)intervals.push([0,left]);if(lr>right)intervals.push([right,lr]);
+ let moment1=0,moment2=0,rodPoints=[];
+ // Four-point Gauss-Legendre quadrature on each exposed rod interval.
+ for(const [a,b] of intervals){moment1+=(b*b-a*a)/2;moment2+=(b**3-a**3)/3;
+  for(const [x,w] of [[-.8611363115940526,.3478548451374538],[-.3399810435848563,.6521451548625461],[.3399810435848563,.6521451548625461],[.8611363115940526,.3478548451374538]])rodPoints.push([(a+b)/2+x*(b-a)/2,w*(b-a)/2]);}
+ const rodAdded=airScale*rho*area*moment2*slipAdd(d),Ib=M*(L*L+jcm),Ir=mr*(lr*lr/3+d*d/16),I=Ib+Ir+bobAdded+rodAdded;
+ const K=G*(M*L+mr*lr/2-rho*(V*L+area*moment1)),w=Math.sqrt(K/I);
+ const slip=D=>{if(!rho||D<=0)return 0;const kn=2*lambda/D;return 1/(1+kn*(1.257+.4*Math.exp(-1.1/Math.max(kn,1e-30))))};
+ return {L,R,H,V,A,I,K,w,b:I*w/p.suspensionQ,rho,mu,ar,ab,sr,sb,Ib,Ir,bobAdded,rodAdded,rodPoints,d,lr,shape,endOn,slipBob:slip(2*R),slipRod:slip(d),bobDragScale:(p.bobDrag??100)/100,rodDragScale:(p.rodDrag??100)/100};
+}
+function cylinderCd(re,aspect){
+ if(re<=0)return 0;
+ // Engineering approximation: low-Re Oseen form limited by finite aspect ratio,
+ // blended into a subcritical cylinder cross-flow fit. Not an unsteady-flow CFD model.
+ const low=8*PI/(re*Math.max(.5,Math.min(2.002-Math.log(Math.min(re,1)),Math.log(Math.max(2,2*aspect))+.5)));
+ const mid=1.1+10/Math.pow(re,.7),blend=Math.max(0,Math.min(1,Math.log10(re)+1));
+ return low*(1-blend)+mid*blend;
+}
+function sphereCd(re){return re<1000?24/re*(1+.15*re**.687):.44}
+function dragTorque(m,v){
+ if(!m.rho||v===0)return {bob:0,rod:0,total:0};
+ let u=m.L*v,re=m.rho*2*m.R*Math.abs(u)/m.mu,cd=m.shape===0?sphereCd(re):m.endOn?Math.max(1.17,sphereCd(re)):cylinderCd(re,m.H/(2*m.R));
+ const bob=.5*m.rho*cd*m.A*Math.abs(u)*u*m.L*m.slipBob*m.bobDragScale;
+ let rod=0;
+ if(m.d>0&&m.rodDragScale>0){for(const [r,w] of m.rodPoints){let z=r*v,re=m.rho*m.d*Math.abs(z)/m.mu;rod+=.5*m.rho*cylinderCd(re,m.lr/m.d)*m.d*Math.abs(z)*z*r*w;}rod*=m.slipRod*m.rodDragScale;}
+ return {bob,rod,total:bob+rod};
+}
 function temperature(p,initial,dt){return p.thermalTau===0?p.temperature:p.temperature+(initial-p.temperature)*Math.exp(-dt/p.thermalTau);}
-function config(s){const p=s.p,T0=s.initial?.T??p.temperature,nom=model(p,temperature(p,T0,0));return {p,T0,w:nom.w,block:TAU/nom.w,step:TAU/nom.w/512};}
+function config(s){const p=s.p,T0=s.initial?.T??p.temperature,nom=model(p,temperature(p,T0,0));return {p,T0,w:nom.w,constant:T0===p.temperature||p.thermalTau===0?nom:null,block:TAU/nom.w,step:TAU/nom.w/512};}
 function copy(x){return {...x,windows:x.windows.map(w=>({...w}))};}
 function pulse(p,dir,c){if(!p.drive)return null;let plus=dir>0,mag=plus?p.torquePlus:p.torqueMinus,width=(plus?p.widthPlus:p.widthMinus)/1000,offset=(plus?p.offsetPlus:p.offsetMinus)/1000;return mag?{dir,start:c+offset-width/2,end:c+offset+width/2,torque:dir*mag/1000}:null;}
 function initial(s,c){const p=c.p,T=temperature(p,c.T0,0),m=model(p,T),prior=s.initial,theta=prior?.theta??0,v=prior?.v??(Math.sqrt(2*potential(p,m,p.amp*D)/m.I)),ph=((Math.atan2(theta,v/m.w)%TAU)+TAU)%TAU,half=PI/m.w*(1+(1-p.compensation/100)*(Math.hypot(theta,v/m.w)**2)/16),rel=ph/PI,dir=rel<1?-1:1,next=(Math.ceil(rel+1e-10)-rel)*half;
@@ -47,15 +96,15 @@ function initial(s,c){const p=c.p,T=temperature(p,c.T0,0),m=model(p,T),prior=s.i
 function driveAt(x,t){let torque=0;for(const w of x.windows)if(t>=w.start&&t<w.end)torque+=w.torque;return torque;}
 function potential(p,m,a){const c=p.compensation/100;return m.K*((1-c)*2*Math.sin(a/2)**2+c*a*a/2);}
 function derivatives(p,m,T,theta,v,torque){
- let speed=m.L*v,re=m.rho*2*m.R*Math.abs(speed)/m.mu,F=0;
- if(m.rho>0&&re>0){F=re<1000?6*PI*m.mu*m.R*speed*(1+.15*re**.687):.5*m.rho*.44*m.A*Math.abs(speed)*speed;}
- const drag=F*m.L,loss=m.b*v*v+drag*v;
+ const drag=dragTorque(m,v).total,loss=m.b*v*v+drag*v;
  const Tdot=p.thermalTau?(p.temperature-T)/p.thermalTau:0;
- const Idot=2*p.bobMass*(m.L*p.length*m.ar+.4*m.R*m.R*m.ab/(1+m.ab*(T-20)))*Tdot;
+ // Include angular momentum change from thermal expansion of all inertia terms.
+ // Central difference also includes changes in the submerged/exposed geometry.
+ const Idot=Tdot?(model(p,T+.005).I-model(p,T-.005).I)/.01*Tdot:0;
  const c=p.compensation/100,restoring=m.K*((1-c)*Math.sin(theta)+c*theta);return [(torque-restoring-m.b*v-drag-Idot*v)/m.I,loss,.5*m.I*v*v+potential(p,m,theta)];
 }
 function step(x,h,c,emit){
- const p=c.p,t=x.t,T=temperature(p,c.T0,t+h/2),m=model(p,T),u=driveAt(x,t+h/2),a=x.theta,v=x.v;
+ const p=c.p,t=x.t,T=temperature(p,c.T0,t+h/2),m=c.constant??model(p,T),u=driveAt(x,t+h/2),a=x.theta,v=x.v;
  const k1=derivatives(p,m,T,a,v,u),v2=v+h*k1[0]/2,k2=derivatives(p,m,T,a+h*v/2,v2,u),v3=v+h*k2[0]/2,k3=derivatives(p,m,T,a+h*v2/2,v3,u),v4=v+h*k3[0],k4=derivatives(p,m,T,a+h*v3,v4,u);
  const b=a+h*(v+2*v2+2*v3+v4)/6,w=v+h*(k1[0]+2*k2[0]+2*k3[0]+k4[0])/6;
  const loss=h*(k1[1]+2*k2[1]+2*k3[1]+k4[1])/6,energy=h*(k1[2]+2*k2[2]+2*k3[2]+k4[2])/6;
@@ -100,5 +149,5 @@ function state(s,t){const c=cache(s),dt=Math.max(0,t-s.t),k=Math.floor(dt/c.cfg.
 function sample(s,t){const x=state(s,t),m=x.measurement,torque=driveAt(x,x.t)*1000,dir=x.v>=0;return{t,angle:x.theta/D,velocity:x.v/D,torque,amp:m?.amp??NaN,f:m?.f??NaN,q:m?.q??NaN,rate:m?86400*(m.f/.5-1):NaN,phase:x.phase,delay:dir?s.p.offsetPlus:s.p.offsetMinus,temperature:x.T,sense:x.v/D*10};}
 function cycles(s,end){const c=cache(s),dt=Math.max(0,end-s.t);ensure(c,Math.ceil(dt/c.cfg.block));return c.cycles.slice(0,before(c.cycles,dt)+1).map(z=>({...z,t:z.t+s.t}));}
 function initialFrom(s,t,p,adjust){const x=state(s,t);if(adjust){const m=model(p,x.T),phase=Math.atan2(x.theta,x.v/m.w),a=p.amp*D;x.theta=a*Math.sin(phase);x.v=Math.sign(Math.cos(phase))*Math.sqrt(Math.max(0,2*(potential(p,m,a)-potential(p,m,x.theta))/m.I));}return{theta:x.theta,v:x.v,T:x.T,phase:x.phase};}
-root.VFPhysical={defs,bobMaterials,rodMaterials,atmosphere,model,sample,cycles,initialFrom,state,block:s=>cache(s).cfg.block};
+root.VFPhysical={defs,bobMaterials,rodMaterials,bobShapes,atmosphere,model,dragTorque,sample,cycles,initialFrom,state,block:s=>cache(s).cfg.block};
 })(typeof window!=='undefined'?window:globalThis);
