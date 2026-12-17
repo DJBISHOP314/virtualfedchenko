@@ -1,7 +1,7 @@
-/* Virtual Fedchenko physical pendulum engine, 0.7.1. SI internally.
+/* Virtual Fedchenko physical pendulum engine, 0.7.2. SI internally.
    Numerical RK4, pulse-edge aligned; cubic Hermite waveform interpolation.
    Model: rigid composite pendulum, uniform bob/rod temperature, approximate
-   quasi-steady geometry-dependent drag, slip and added mass, viscous suspension. */
+   quasi-steady geometry-dependent drag, slip and added mass, generalized elastic/anelastic suspension. */
 (function(root){
 'use strict';
 const PI=Math.PI,TAU=2*PI,D=PI/180,G=9.80665;
@@ -33,7 +33,20 @@ const defs={
  offsetPlus:[0,-200,200,.1,'Positive pulse center from BDC (ms)'],
  offsetMinus:[0,-200,200,.1,'Negative pulse center from BDC (ms)'],
  suspensionQ:[100000,10,1e9,1,'Suspension Q (loss only)'],
- compensation:[0,0,100,.1,'Circular-error compensation (%)']
+ compensation:[0,0,100,.1,'Circular-error compensation (%)'],
+ k1:[0,-20,20,.000001,'Linear K1 (N·m/rad)'],
+ k3:[0,-200,200,.000001,'Cubic K3 (N·m/rad³)'],
+ k5:[0,-2000,2000,.000001,'Quintic K5 (N·m/rad⁵)'],
+ k7:[0,-20000,20000,.000001,'Seventh-order K7 (N·m/rad⁷)'],
+ tc1:[0,-100000,100000,1,'K1 temperature coefficient (ppm/°C)'],
+ tc3:[0,-100000,100000,1,'K3 temperature coefficient (ppm/°C)'],
+ tc5:[0,-100000,100000,1,'K5 temperature coefficient (ppm/°C)'],
+ tc7:[0,-100000,100000,1,'K7 temperature coefficient (ppm/°C)'],
+ suspensionTau:[600,0,864000,1,'Suspension thermal time constant (s)'],
+ lossAngle:[0,0,.1,.000001,'Anelastic loss factor at 0.5 Hz'],
+ relaxationTau:[.318309886,.02,20,.000001,'Anelastic relaxation time (s)'],
+ creep:[0,-100000,100000,.001,'Stiffness creep (ppm/day; all K terms)'],
+ stretch:[0,-1000,1000,.001,'Suspension elongation rate (µm/day)']
 };
 function atmosphere(p){const T=p.temperature+273.15,pressure=p.pressure*100;
  const sat=611.21*Math.exp((18.678-p.temperature/234.5)*(p.temperature/(257.14+p.temperature)));
@@ -43,8 +56,8 @@ function atmosphere(p){const T=p.temperature+273.15,pressure=p.pressure*100;
 // Geometry is defined at 20 C; the measured masses are independent inputs.
 // A nominal cylinder is solid with volume mass/density; its diameter follows from aspect ratio.
 // Rod mass includes the full rod. Rod air displacement and drag exclude the section inside the bob.
-function model(p,T){
- const [_,density,ab]=bobMaterials[p.bobMaterial],ar=rodMaterials[p.rodMaterial][1],sr=1+ar*(T-20),sb=1+ab*(T-20),L=p.length*sr,M=p.bobMass,V0=M/density,shape=p.bobShape??0,aspect=p.bobAspect??3.5;
+function model(p,T,Ts=T,creepLog=0,extension=0){
+ const [_,density,ab]=bobMaterials[p.bobMaterial],ar=rodMaterials[p.rodMaterial][1],sr=1+ar*(T-20),sb=1+ab*(T-20),L=p.length*sr+extension,M=p.bobMass,V0=M/density,shape=p.bobShape??0,aspect=p.bobAspect??3.5;
  const R=(shape===0?Math.cbrt(3*V0/(4*PI)):Math.cbrt(V0/(2*PI*aspect)))*sb,H=shape===0?2*R:2*R*aspect,V=V0*sb**3;
  const endOn=shape===3,axisNormal=shape===2,radial=shape===1?H/2:R,A=shape===0||endOn?PI*R*R:2*R*H;
  const jcm=shape===0?.4*R*R:axisNormal?.5*R*R:(3*R*R+H*H)/12;
@@ -54,16 +67,20 @@ function model(p,T){
  const airScale=(p.addedMass??0)/100,slipAdd=D=>D>0&&rho>0?1/(1+2*lambda/D):0;
  const cm=shape===0?.5:endOn?8*R/(3*PI*H):1; // ideal sphere / long cylinder / thin disk limit; finite cylinder approximation
  const bobAdded=airScale*cm*rho*V*L*L*slipAdd(2*R);
- const intervals=[],left=Math.min(lr,Math.max(0,L-radial)),right=Math.min(lr,Math.max(0,L+radial));
- if(left>0)intervals.push([0,left]);if(lr>right)intervals.push([right,lr]);
+ const intervals=[],base=extension,tip=lr+extension,left=Math.min(tip,Math.max(base,L-radial)),right=Math.min(tip,Math.max(base,L+radial));
+ if(left>base)intervals.push([base,left]);if(tip>right)intervals.push([right,tip]);
  let moment1=0,moment2=0,rodPoints=[];
  // Four-point Gauss-Legendre quadrature on each exposed rod interval.
  for(const [a,b] of intervals){moment1+=(b*b-a*a)/2;moment2+=(b**3-a**3)/3;
   for(const [x,w] of [[-.8611363115940526,.3478548451374538],[-.3399810435848563,.6521451548625461],[.3399810435848563,.6521451548625461],[.8611363115940526,.3478548451374538]])rodPoints.push([(a+b)/2+x*(b-a)/2,w*(b-a)/2]);}
- const rodAdded=airScale*rho*area*moment2*slipAdd(d),Ib=M*(L*L+jcm),Ir=mr*(lr*lr/3+d*d/16),I=Ib+Ir+bobAdded+rodAdded;
- const K=G*(M*L+mr*lr/2-rho*(V*L+area*moment1)),w=Math.sqrt(K/I);
+ const rodAdded=airScale*rho*area*moment2*slipAdd(d),Ib=M*(L*L+jcm),Ir=mr*(lr*lr/3+lr*extension+extension*extension+d*d/16),I=Ib+Ir+bobAdded+rodAdded;
+ const K=G*(M*L+mr*(lr/2+extension)-rho*(V*L+area*moment1));
+ const ks=[1,3,5,7].map(n=>(p['k'+n]??0)*(1+(p['tc'+n]??0)*1e-6*(Ts-20))*Math.exp(creepLog));
+ const rt=p.relaxationTau??.318309886,x=PI*rt,dk=(p.lossAngle??0)*Math.abs(ks[0])*(1+x*x)/x,storage=dk*x*x/(1+x*x);
+ const w=Math.sqrt((K+ks[0]+storage)/I);
+ if(!(K+ks[0]>0&&I>0&&Number.isFinite(w)&&L>0&&lr+extension>0))throw Error('Unstable suspension or invalid pendulum geometry: net relaxed linear stiffness must be positive.');
  const slip=D=>{if(!rho||D<=0)return 0;const kn=2*lambda/D;return 1/(1+kn*(1.257+.4*Math.exp(-1.1/Math.max(kn,1e-30))))};
- return {L,R,H,V,A,I,K,w,b:I*w/p.suspensionQ,rho,mu,ar,ab,sr,sb,Ib,Ir,bobAdded,rodAdded,rodPoints,d,lr,shape,endOn,slipBob:slip(2*R),slipRod:slip(d),bobDragScale:(p.bobDrag??100)/100,rodDragScale:(p.rodDrag??100)/100};
+ return {L,R,H,V,A,I,K,w,ks,dk,storage,rt,Ts,creepLog,extension,b:I*w/p.suspensionQ,rho,mu,ar,ab,sr,sb,Ib,Ir,bobAdded,rodAdded,rodPoints,d,lr,shape,endOn,slipBob:slip(2*R),slipRod:slip(d),bobDragScale:(p.bobDrag??100)/100,rodDragScale:(p.rodDrag??100)/100};
 }
 function cylinderCd(re,aspect){
  if(re<=0)return 0;
@@ -83,30 +100,32 @@ function dragTorque(m,v){
  return {bob,rod,total:bob+rod};
 }
 function temperature(p,initial,dt){return p.thermalTau===0?p.temperature:p.temperature+(initial-p.temperature)*Math.exp(-dt/p.thermalTau);}
-function config(s){const p=s.p,T0=s.initial?.T??p.temperature,nom=model(p,temperature(p,T0,0));return {p,T0,w:nom.w,constant:T0===p.temperature||p.thermalTau===0?nom:null,block:TAU/nom.w,step:TAU/nom.w/512};}
+function suspensionTemperature(p,initial,dt){const tau=p.suspensionTau??600;return tau===0?p.temperature:p.temperature+(initial-p.temperature)*Math.exp(-dt/tau);}
+function creepState(c,t){return c.creepLog0+(c.p.creep??0)*1e-6*t/86400;}
+function extensionState(c,t){return c.extension0+(c.p.stretch??0)*1e-6*t/86400;}
+function modelAt(c,t){return model(c.p,temperature(c.p,c.T0,t),suspensionTemperature(c.p,c.Ts0,t),creepState(c,t),extensionState(c,t));}
+function config(s){const p=s.p,T0=s.initial?.T??p.temperature,Ts0=s.initial?.Ts??p.temperature,creepLog0=s.initial?.creepLog??0,extension0=s.initial?.extension??0,c={p,T0,Ts0,creepLog0,extension0};const nom=modelAt(c,0),block=TAU/nom.w;return {...c,w:nom.w,constant:(T0===p.temperature||p.thermalTau===0)&&(Ts0===p.temperature||p.suspensionTau===0)&&!p.creep&&!p.stretch?nom:null,block,step:Math.min(block/512,nom.dk>0?nom.rt/8:Infinity)};}
 function copy(x){return {...x,windows:x.windows.map(w=>({...w}))};}
 function pulse(p,dir,c){if(!p.drive)return null;let plus=dir>0,mag=plus?p.torquePlus:p.torqueMinus,width=(plus?p.widthPlus:p.widthMinus)/1000,offset=(plus?p.offsetPlus:p.offsetMinus)/1000;return mag?{dir,start:c+offset-width/2,end:c+offset+width/2,torque:dir*mag/1000}:null;}
-function initial(s,c){const p=c.p,T=temperature(p,c.T0,0),m=model(p,T),prior=s.initial,theta=prior?.theta??0,v=prior?.v??(Math.sqrt(2*potential(p,m,p.amp*D)/m.I)),ph=((Math.atan2(theta,v/m.w)%TAU)+TAU)%TAU,half=PI/m.w*(1+(1-p.compensation/100)*(Math.hypot(theta,v/m.w)**2)/16),rel=ph/PI,dir=rel<1?-1:1,next=(Math.ceil(rel+1e-10)-rel)*half;
- let x={t:0,theta,v,T,phase:prior?.phase??ph,half,windows:[],lastCross:null,lastPos:null,peak:Math.abs(theta),loss:0,energyInt:0,elapsed:0,measurement:null};
+function initial(s,c){const p=c.p,T=temperature(p,c.T0,0),m=modelAt(c,0),prior=s.initial,theta=prior?.theta??0,v=prior?.v??(Math.sqrt(2*(potential(p,m,p.amp*D)+.5*m.storage*(p.amp*D)**2)/m.I)),ph=((Math.atan2(theta,v/m.w)%TAU)+TAU)%TAU,half=PI/m.w*(1+(1-p.compensation/100)*(Math.hypot(theta,v/m.w)**2)/16),rel=ph/PI,dir=rel<1?-1:1,next=(Math.ceil(rel+1e-10)-rel)*half;
+ let x={t:0,theta,v,T,Ts:m.Ts,creepLog:m.creepLog,extension:m.extension,z:prior?.z??(m.dk>0?-v*m.rt/(1+(m.w*m.rt)**2):theta),phase:prior?.phase??ph,half,windows:[],lastCross:null,lastPos:null,peak:Math.abs(theta),loss:0,energyInt:0,elapsed:0,measurement:null};
  const previousDir=-dir,previous=pulse(p,previousDir,next-half),following=pulse(p,dir,next);
  if(previous&&previous.end>0)x.windows.push(previous);if(following)x.windows.push(following);
  // An initial positive BDC at t=0 is a valid start of the first cycle.
  if(Math.abs(theta)<1e-13&&v>0){x.lastCross=0;x.lastPos=0;}
  return x;}
 function driveAt(x,t){let torque=0;for(const w of x.windows)if(t>=w.start&&t<w.end)torque+=w.torque;return torque;}
-function potential(p,m,a){const c=p.compensation/100;return m.K*((1-c)*2*Math.sin(a/2)**2+c*a*a/2);}
-function derivatives(p,m,T,theta,v,torque){
- const drag=dragTorque(m,v).total,loss=m.b*v*v+drag*v;
- const Tdot=p.thermalTau?(p.temperature-T)/p.thermalTau:0;
- // Include angular momentum change from thermal expansion of all inertia terms.
- // Central difference also includes changes in the submerged/exposed geometry.
- const Idot=Tdot?(model(p,T+.005).I-model(p,T-.005).I)/.01*Tdot:0;
- const c=p.compensation/100,restoring=m.K*((1-c)*Math.sin(theta)+c*theta);return [(torque-restoring-m.b*v-drag-Idot*v)/m.I,loss,.5*m.I*v*v+potential(p,m,theta)];
+function potential(p,m,a){const c=p.compensation/100,a2=a*a;return m.K*((1-c)*2*Math.sin(a/2)**2+c*a2/2)+a2*(m.ks[0]/2+a2*(m.ks[1]/4+a2*(m.ks[2]/6+a2*m.ks[3]/8)));}
+function restoringTorque(p,m,a){const c=p.compensation/100,a2=a*a;return m.K*((1-c)*Math.sin(a)+c*a)+a*(m.ks[0]+a2*(m.ks[1]+a2*(m.ks[2]+a2*m.ks[3])));}
+function derivatives(p,m,T,theta,v,z,torque,Idot){
+ const drag=dragTorque(m,v).total,delta=theta-z,relax=m.dk>0?delta/m.rt:0,loss=m.b*v*v+drag*v+m.dk*delta*relax;
+ return [(torque-restoringTorque(p,m,theta)-m.dk*delta-m.b*v-drag-Idot*v)/m.I,loss,.5*m.I*v*v+potential(p,m,theta)+.5*m.dk*delta*delta,relax];
 }
 function step(x,h,c,emit){
- const p=c.p,t=x.t,T=temperature(p,c.T0,t+h/2),m=c.constant??model(p,T),u=driveAt(x,t+h/2),a=x.theta,v=x.v;
- const k1=derivatives(p,m,T,a,v,u),v2=v+h*k1[0]/2,k2=derivatives(p,m,T,a+h*v/2,v2,u),v3=v+h*k2[0]/2,k3=derivatives(p,m,T,a+h*v2/2,v3,u),v4=v+h*k3[0],k4=derivatives(p,m,T,a+h*v3,v4,u);
- const b=a+h*(v+2*v2+2*v3+v4)/6,w=v+h*(k1[0]+2*k2[0]+2*k3[0]+k4[0])/6;
+ const p=c.p,t=x.t,T=temperature(p,c.T0,t+h/2),m=c.constant??modelAt(c,t+h/2),u=driveAt(x,t+h/2),a=x.theta,v=x.v,z=x.z;
+ const Idot=c.constant?0:(modelAt(c,t+h/2+.005).I-modelAt(c,t+h/2-.005).I)/.01;
+ const k1=derivatives(p,m,T,a,v,z,u,Idot),v2=v+h*k1[0]/2,k2=derivatives(p,m,T,a+h*v/2,v2,z+h*k1[3]/2,u,Idot),v3=v+h*k2[0]/2,k3=derivatives(p,m,T,a+h*v2/2,v3,z+h*k2[3]/2,u,Idot),v4=v+h*k3[0],k4=derivatives(p,m,T,a+h*v3,v4,z+h*k3[3],u,Idot);
+ const b=a+h*(v+2*v2+2*v3+v4)/6,w=v+h*(k1[0]+2*k2[0]+2*k3[0]+k4[0])/6,zz=m.dk>0?z+h*(k1[3]+2*k2[3]+2*k3[3]+k4[3])/6:b;
  const loss=h*(k1[1]+2*k2[1]+2*k3[1]+k4[1])/6,energy=h*(k1[2]+2*k2[2]+2*k3[2]+k4[2])/6;
  const phaseDelta=Math.atan2(Math.sin(Math.atan2(b,w/m.w)-Math.atan2(a,v/m.w)),Math.cos(Math.atan2(b,w/m.w)-Math.atan2(a,v/m.w)));
  let peak=Math.max(Math.abs(a),Math.abs(b));
@@ -129,8 +148,8 @@ function step(x,h,c,emit){
    x.lastPos=tc;x.peak=Math.abs(b);x.loss=loss*(1-f);x.energyInt=energy*(1-f);x.elapsed=h*(1-f);
   }else{x.peak=Math.max(x.peak,peak);x.loss+=loss;x.energyInt+=energy;x.elapsed+=h;}
  }else{x.peak=Math.max(x.peak,peak);x.loss+=loss;x.energyInt+=energy;x.elapsed+=h;}
- x.t=t+h;x.theta=b;x.v=w;x.T=temperature(p,c.T0,x.t);x.phase+=phaseDelta;x.windows=x.windows.filter(z=>z.end>x.t+1e-12);
- if(!Number.isFinite(b)||!Number.isFinite(w)||Math.abs(b)>PI/2)throw Error('Pendulum exceeded the ±90° model range. Reduce impulse magnitude or start a new run.');
+ x.t=t+h;x.theta=b;x.v=w;x.T=temperature(p,c.T0,x.t);x.Ts=suspensionTemperature(p,c.Ts0,x.t);x.creepLog=creepState(c,x.t);x.extension=extensionState(c,x.t);x.z=zz;x.phase+=phaseDelta;x.windows=x.windows.filter(z=>z.end>x.t+1e-12);
+ if(!Number.isFinite(b)||!Number.isFinite(w)||!Number.isFinite(zz)||Math.abs(b)>PI/2)throw Error('Pendulum exceeded the ±90° model range. Reduce impulse magnitude or start a new run.');
 }
 function integrate(x,end,c,emit,wave){if(wave)wave.push(copy(x));while(x.t<end-1e-12){
  let h=Math.min(c.step,end-x.t);for(const w of x.windows)for(const edge of [w.start,w.end])if(edge>x.t+1e-12&&edge<x.t+h)h=edge-x.t;
@@ -145,9 +164,35 @@ function state(s,t){const c=cache(s),dt=Math.max(0,t-s.t),k=Math.floor(dt/c.cfg.
  if(Math.abs(dt-k*c.cfg.block)<1e-10)return copy(c.points[k]);
  const wave=getWave(c,k),j=Math.max(0,before(wave,dt)),a=wave[j],b=wave[Math.min(j+1,wave.length-1)],h=b.t-a.t;
  if(!h)return copy(a);let f=Math.max(0,Math.min(1,(dt-a.t)/h)),f2=f*f,f3=f2*f,theta=(2*f3-3*f2+1)*a.theta+(f3-2*f2+f)*h*a.v+(-2*f3+3*f2)*b.theta+(f3-f2)*h*b.v,v=((6*f2-6*f)*a.theta+(-6*f2+6*f)*b.theta)/h+(3*f2-4*f+1)*a.v+(3*f2-2*f)*b.v;
- return {...a,t:dt,theta,v,T:temperature(c.cfg.p,c.cfg.T0,dt),phase:a.phase+f*(b.phase-a.phase),measurement:b.measurement&&b.measurement.t<=dt?b.measurement:a.measurement};}
-function sample(s,t){const x=state(s,t),m=x.measurement,torque=driveAt(x,x.t)*1000,dir=x.v>=0;return{t,angle:x.theta/D,velocity:x.v/D,torque,amp:m?.amp??NaN,f:m?.f??NaN,q:m?.q??NaN,rate:m?86400*(m.f/.5-1):NaN,phase:x.phase,delay:dir?s.p.offsetPlus:s.p.offsetMinus,temperature:x.T,sense:x.v/D*10};}
+ return {...a,t:dt,theta,v,T:temperature(c.cfg.p,c.cfg.T0,dt),Ts:suspensionTemperature(c.cfg.p,c.cfg.Ts0,dt),creepLog:creepState(c.cfg,dt),extension:extensionState(c.cfg,dt),z:a.z+f*(b.z-a.z),phase:a.phase+f*(b.phase-a.phase),measurement:b.measurement&&b.measurement.t<=dt?b.measurement:a.measurement};}
+function sample(s,t){const x=state(s,t),m=x.measurement,torque=driveAt(x,x.t)*1000,dir=x.v>=0,mm=cache(s).cfg.constant??model(s.p,x.T,x.Ts,x.creepLog,x.extension),a2=x.theta*x.theta;return{t,angle:x.theta/D,velocity:x.v/D,torque,amp:m?.amp??NaN,f:m?.f??NaN,q:m?.q??NaN,rate:m?86400*(m.f/.5-1):NaN,phase:x.phase,delay:dir?s.p.offsetPlus:s.p.offsetMinus,temperature:x.T,suspensionTemperature:x.Ts,suspensionTorque:-1000*(x.theta*(mm.ks[0]+a2*(mm.ks[1]+a2*(mm.ks[2]+a2*mm.ks[3])))+mm.dk*(x.theta-x.z)),sense:x.v/D*10};}
 function cycles(s,end){const c=cache(s),dt=Math.max(0,end-s.t);ensure(c,Math.ceil(dt/c.cfg.block));return c.cycles.slice(0,before(c.cycles,dt)+1).map(z=>({...z,t:z.t+s.t}));}
-function initialFrom(s,t,p,adjust){const x=state(s,t);if(adjust){const m=model(p,x.T),phase=Math.atan2(x.theta,x.v/m.w),a=p.amp*D;x.theta=a*Math.sin(phase);x.v=Math.sign(Math.cos(phase))*Math.sqrt(Math.max(0,2*(potential(p,m,a)-potential(p,m,x.theta))/m.I));}return{theta:x.theta,v:x.v,T:x.T,phase:x.phase};}
-root.VFPhysical={defs,bobMaterials,rodMaterials,bobShapes,atmosphere,model,dragTorque,sample,cycles,initialFrom,state,block:s=>cache(s).cfg.block};
+function initialFrom(s,t,p,adjust){const x=state(s,t);if(adjust){const m=model(p,x.T,x.Ts,x.creepLog,x.extension),phase=Math.atan2(x.theta,x.v/m.w),a=p.amp*D;x.theta=a*Math.sin(phase);x.v=Math.sign(Math.cos(phase))*Math.sqrt(Math.max(0,2*(potential(p,m,a)-potential(p,m,x.theta)+.5*m.storage*(a*a-x.theta*x.theta))/m.I));x.z=m.dk>0?(x.theta-x.v*m.rt)/(1+(m.w*m.rt)**2):x.theta;}return{theta:x.theta,v:x.v,T:x.T,Ts:x.Ts,z:x.z,creepLog:x.creepLog,extension:x.extension,phase:x.phase};}
+// Conservative equilibrium reference period from the energy integral. The
+// Maxwell branch is represented by its storage stiffness at the target frequency.
+// No damping, drive or evolving creep during this reference measurement.
+function referenceFrequency(p,amplitude,target=.5,creepLog=0,extension=0){
+ const m=model(p,p.temperature,p.temperature,creepLog,extension),A=amplitude*D,xx=TAU*target*m.rt,storage=m.dk*xx*xx/(1+xx*xx);
+ if(A===0)return Math.sqrt((m.K+m.ks[0]+storage)/m.I)/TAU;
+ if(!(A>0&&A<=20*D))throw Error('Tuning amplitude must be 0–20 degrees.');
+ // Substitute theta=A*sin(u). Evaluate potential difference in factored form.
+ // cos(theta)-cos(A)=2*sin((A+theta)/2)*sin((A-theta)/2).
+ function gap(a){const a2=a*a,A2=A*A,delta=(A-a)*(A+a),c=p.compensation/100;
+ return m.K*((1-c)*2*Math.sin((A+a)/2)*Math.sin((A-a)/2)+c*delta/2)+delta*((m.ks[0]+storage)/2+m.ks[1]*(A2+a2)/4+m.ks[2]*(A2*A2+A2*a2+a2*a2)/6+m.ks[3]*(A2**3+A2*A2*a2+A2*a2*a2+a2**3)/8);}
+ // Reject a restoring torque reversal within the chosen swing (unstable/non-monotonic potential).
+ for(let j=1;j<=64;j++){let a=A*j/64;if(!(restoringTorque(p,m,a)+storage*a>0))throw Error('Suspension restoring torque reverses within the tuning amplitude.');}
+ const N=128,du=PI/(2*N);let sum=0;
+ for(let j=0;j<N;j++){let u=(j+.5)*du,a=A*Math.sin(u),v2=2*gap(a)/m.I;if(!(v2>0))throw Error('No stable oscillation at this amplitude.');sum+=A*Math.cos(u)/Math.sqrt(v2);}
+ return 1/(4*sum*du);
+}
+function tuneLength(p,target=.5,amplitude=p.amp,creepLog=0,extension=0){
+ if(!(target>0&&Number.isFinite(target)))throw Error('Target frequency must be positive.');
+ const lo=defs.length[1],hi=defs.length[2],current=p.length,evalAt=L=>referenceFrequency({...p,length:L},amplitude,target,creepLog,extension)-target;
+ // Composite pendula can have two solutions. Search for all brackets and use nearest bob position.
+ const probes=[lo,hi,current,...Array.from({length:161},(_,i)=>lo+(hi-lo)*i/160)].sort((a,b)=>a-b),roots=[];let prev=null;
+ for(const L of probes){let y;try{y=evalAt(L)}catch{prev=null;continue}if(Math.abs(y)<1e-13)roots.push(L);if(prev&&y*prev.y<0){let a=prev.L,b=L,fa=prev.y;for(let i=0;i<55;i++){let mid=(a+b)/2,fm=evalAt(mid);if(Math.abs(fm)<1e-13){a=b=mid;break;}if(fa*fm<=0)b=mid;else{a=mid;fa=fm;}}roots.push((a+b)/2);}prev={L,y};}
+ if(!roots.length)throw Error('Target frequency is not reachable within the 0.25–3 m bob position range for these settings.');
+ const length=roots.sort((a,b)=>Math.abs(a-current)-Math.abs(b-current))[0];return {length,delta:length-current,frequency:referenceFrequency({...p,length},amplitude,target,creepLog,extension),target,amplitude,temperature:p.temperature,approximate:(p.lossAngle??0)>0&&p.k1!==0};
+}
+root.VFPhysical={referenceFrequency,tuneLength,defs,bobMaterials,rodMaterials,bobShapes,atmosphere,model,dragTorque,sample,cycles,initialFrom,state,block:s=>cache(s).cfg.block};
 })(typeof window!=='undefined'?window:globalThis);
