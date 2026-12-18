@@ -61,3 +61,7 @@ The monitor retains up to 200,000 beats. **Experiments & data → MicroSet timin
 
 ### Numerical and integration regression
 Run `node test-vf.cjs` with Node.js. The tests execute the actual page scripts with a lightweight DOM harness, verify frequency scaling with gravity, exact scheduled boundaries and restore values, run snapshots, historical beat data, the export layouts, and the historical worker replay. This does not replace interactive browser or physical instrument testing.
+
+### Optional invited AI assistance
+
+Enhanced natural-language interpretation may be offered to invited collaborators using the private service in [ai-service](ai-service/README.md). Ordinary speech commands and every scientific tool run locally without API charges. Each invited account has a $10 UTC-calendar-month AI allowance; its access code is separate from the administrator's OpenAI API key. In Talk to me, enter the invitation code and HTTPS service address in AI connection settings, then select Check AI allowance. The AI service must be deployed and configured before invitations are issued.
