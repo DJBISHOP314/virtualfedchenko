@@ -25,9 +25,10 @@ parse(html);
 const doc={getElementById:get,createElement:(tag)=>new El('',tag),createTextNode:t=>t,body:new El('body'),head:new El('head'),querySelector:()=>new El(),querySelectorAll:()=>[],addEventListener(){}};
 const ctx=vm.createContext({console,document:doc,performance,Date,Math,Number,URLSearchParams,location:{search:'?selftest=1'},requestAnimationFrame(){},setTimeout,clearTimeout,Option:function(label,value){this.label=label;this.value=value;},devicePixelRatio:1,Blob,URL});
 ctx.window=ctx;ctx.globalThis=ctx;
-for(const f of ['physics.js','experiment-tools.js'])vm.runInContext(read(f),ctx,{filename:f});
+for(const f of ['noise.js','physics.js','experiment-tools.js'])vm.runInContext(read(f),ctx,{filename:f});
 const scripts=[...html.matchAll(/<script(?: [^>]*)?>([\s\S]*?)<\/script>/g)].map(m=>m[1]).filter(s=>s.trim());
 for(const [i,s] of scripts.entries())vm.runInContext(s,ctx,{filename:'index-script-'+i});
+vm.runInContext(read('noise-ui.js'),ctx,{filename:'noise-ui.js'});
 const ev=s=>vm.runInContext(s,ctx),j=s=>JSON.parse(ev('JSON.stringify('+s+')'));
 assert.match(doc.body.dataset.test,/^PASS/);console.log(doc.body.dataset.test);
 const g=j('(()=>{const p={...defaults(),pressure:0,drive:false,compensation:100};return {ratio:VFPhysical.model({...p,gravity:p.gravity*1.01},20).w/VFPhysical.model(p,20).w,equator:VFExperiment.normalGravity(0),pole:VFExperiment.normalGravity(90)}})()');
@@ -122,3 +123,10 @@ assert.ok(Math.abs(lastReply.measurement.clockError-workerExpected.clockError)<.
 workerCtx.onmessage({data:{id:2,jobs:[{run:workerRun,a:0,b:workerRun.end,kind:'long',cap:50000,fields:['t','clockError']}]}});
 assert.ok(!reply.error,reply.error);assert.ok(reply.rows[0].length>5);
 console.log('PASS: long worker, checkpoint, clock error continuity and archived slow stream.');
+
+
+assert.equal(ev("vfVoice.localPlan('open noise laboratory')[0].key"),'openNoise');
+assert.equal(ev("vfVoice.localPlan('calculate Allan deviation')[0].key"),'noiseAnalyze');
+ev("vfVoice.applyPlan(vfVoice.localPlan('set noise seed to 123'))");assert.equal(ev("readP().noiseSeed"),123);
+ev("vfVoice.applyPlan(vfVoice.localPlan('set torque spectrum to pink'))");assert.equal(ev("readP().torqueKind"),1);
+console.log('PASS noise page voice commands and parameter controls');

@@ -1,7 +1,7 @@
 /* Shared timed perturbation and MicroSet export helpers. No DOM dependencies. */
 (function(root){
 'use strict';
-const excluded=new Set(['amp','bobMaterial','rodMaterial','bobShape']);
+const excluded=new Set(['amp','bobMaterial','rodMaterial','bobShape',...Object.keys(root.VPLNoise?.defs??{})]);
 const isParameter=(defs,key)=>Object.hasOwn(defs,key)&&!excluded.has(key);
 const normalGravity=(latitude,height=0)=>{
  if(!Number.isFinite(latitude)||Math.abs(latitude)>90||!Number.isFinite(height)||height< -500||height>10000)throw Error('Latitude must be −90…90° and elevation −500…10,000 m.');
@@ -41,8 +41,9 @@ function boundary(r,defs,p,t){
   if(e.profile){const v=e.profile;let amount=0;
    if(v.type==='sine')amount=v.amplitude*Math.sin(2*Math.PI*i*v.interval/v.period);
    else if(v.type==='noise'){let n=(v.seed+i*2654435761)>>>0;n=Math.imul(n^(n>>>16),0x21f0aaad);n=Math.imul(n^(n>>>15),0x735a2d97);amount=v.amplitude*(2*((n^(n>>>15))>>>0)/4294967295-1);}
+   else if(['white','pink','red','telegraph'].includes(v.type))amount=root.VPLNoise.profile(v,i*v.interval,e.key);
    else if(v.type==='csv')amount=v.values[i][1]-base;
-   value=amount===0?base:perturbedValue(defs,e.key,base,amount,'absolute');
+   value=['white','pink','red','telegraph'].includes(v.type)?Math.max(defs[e.key][1],Math.min(defs[e.key][2],base+amount)):amount===0?base:perturbedValue(defs,e.key,base,amount,'absolute');
    next=v.type==='csv'?(v.values[i+1]?.[0]??e.end):e.start+(i+1)*v.interval;
   }else value=perturbedValue(defs,e.key,base,e.percent,e.mode);
   q[e.key]=value;updates.push([e,{status:'active',baseline:base,value,index:i,next}]);messages.push(defs[e.key][4]+' '+(e.profile?e.profile.type+' sample':(e.percent>0?'+':'')+e.percent+(e.mode==='absolute'?' units':'%'))+' ('+base+' → '+value+')');
@@ -51,9 +52,10 @@ function boundary(r,defs,p,t){
 }
 function scheduleProfile(r,defs,key,spec,start,end){
  if(!isParameter(defs,key))throw Error('Choose a continuous physical parameter.');
- if(!['sine','noise','csv'].includes(spec.type))throw Error('Choose a profile type.');
+ if(!['sine','noise','csv','white','pink','red','telegraph'].includes(spec.type))throw Error('Choose a profile type.');
  if(spec.type==='csv'){if(!Array.isArray(spec.values)||!spec.values.length||spec.values[0][0]!==start||spec.values.some(([t,v],i)=>!Number.isFinite(t)||!Number.isFinite(v)||v<defs[key][1]||v>defs[key][2]||t>=end||(i&&t<=spec.values[i-1][0])))throw Error('Invalid CSV times or parameter range.');}
  else if(![spec.amplitude,spec.interval,spec.period,spec.seed].every(Number.isFinite)||spec.amplitude<0||spec.interval<=0||spec.period<=0||Math.ceil((end-start)/spec.interval)>10000)throw Error('Enter valid amplitude, interval, period and seed; maximum 10,000 samples per profile.');
+ if(spec.octaves!==undefined&&(!Number.isInteger(spec.octaves)||spec.octaves<2||spec.octaves>16))throw Error('Choose 2–16 octaves.');
  const event=schedule(r,defs,key,1,start,end,'absolute');event.profile=spec;return event;
 }
 function applyBoundary(plan){for(const [e,u] of plan.updates)Object.assign(e,u);}
@@ -89,7 +91,7 @@ function appendBeats(records,previous=null,gap=0){
  const rows=[];
  for(const q of records){
   if(!Number.isFinite(q.t)||![1,-1].includes(q.dir)||(previous&&q.t<=previous.t+1e-8))continue;
-  if(previous){const dt=q.t-previous.t;if(q.dir!==previous.dir&&dt>1e-8&&!q.discontinuity)rows.push({...q,dt,gap});else gap++;}
+  if(previous){const dt=(q.t+(q.jitter??0))-(previous.t+(previous.jitter??0));if(q.dir!==previous.dir&&dt>1e-8&&!q.discontinuity)rows.push({...q,trueAmp:q.amp,amp:Number.isFinite(q.amp)?Math.max(0,q.amp+(q.ampNoise??0)):q.amp,dt,gap});else gap++;}
   previous=q;
  }
  return {rows,last:previous,gap};
@@ -105,7 +107,7 @@ function groupedBeats(raw,n){
 function timestamp(epoch,t){return new Date(epoch+t*1000);}
 function csv(raw,epoch,n=1){
  const rows=groupedBeats(raw,n);
- return ['timestamp_utc,simulated_time_s,seconds_per_beat,bps,amplitude_deg,pressure_hPa,temperature_C,humidity_pct,gravity_m_s2,beats_averaged,direction,continuity_group',...rows.map(b=>[timestamp(epoch,b.t).toISOString(),b.t.toFixed(9),b.dt.toFixed(12),(1/b.dt).toFixed(12),Number.isFinite(b.amp)?b.amp.toFixed(8):'',b.pressure.toPrecision(12),b.temperature.toPrecision(12),b.humidity.toPrecision(12),b.gravity.toPrecision(12),b.beats,b.dir,b.gap].join(','))].join('\r\n')+'\r\n';
+ return ['timestamp_utc,simulated_time_s,seconds_per_beat,bps,amplitude_deg,pressure_hPa,temperature_C,humidity_pct,gravity_m_s2,beats_averaged,direction,continuity_group,detector_jitter_us',...rows.map(b=>[timestamp(epoch,b.t).toISOString(),b.t.toFixed(9),b.dt.toFixed(12),(1/b.dt).toFixed(12),Number.isFinite(b.amp)?b.amp.toFixed(8):'',b.pressure.toPrecision(12),b.temperature.toPrecision(12),b.humidity.toPrecision(12),b.gravity.toPrecision(12),b.beats,b.dir,b.gap,((b.jitter??0)*1e6).toPrecision(9)].join(','))].join('\r\n')+'\r\n';
 }
 function mst(raw,epoch,n=1){
  // Format 1007, based on a genuine MicroSet data file. Timing is seconds per
@@ -122,3 +124,4 @@ function mst(raw,epoch,n=1){
 }
 root.VFExperiment={scheduleProfile,isParameter,normalGravity,perturbedValue,schedule,nextBoundary,boundary,applyBoundary,crossings,rangeBeats,appendBeats,groupedBeats,csv,mst};
 })(typeof window!=='undefined'?window:globalThis);
+

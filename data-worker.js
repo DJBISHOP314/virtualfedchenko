@@ -1,6 +1,6 @@
 /* Historical data reconstruction worker. Never accesses the DOM or the live run. */
 'use strict';
-importScripts('physics.js?v=0.8.0','experiment-tools.js?v=0.8.0','study.js?v=0.8.0');
+importScripts('noise.js?v=0.9.0','physics.js?v=0.9.0','experiment-tools.js?v=0.9.0','study.js?v=0.9.0');
 const E=self.VFPhysical,runs=new Map();
 function remember(run){
  let existing=runs.get(run.id);
