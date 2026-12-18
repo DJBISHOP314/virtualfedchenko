@@ -1,6 +1,6 @@
 /* Historical data reconstruction worker. Never accesses the DOM or the live run. */
 'use strict';
-importScripts('physics.js?v=0.7.7');
+importScripts('physics.js?v=0.7.8','experiment-tools.js?v=0.7.8');
 const E=self.VFPhysical,runs=new Map();
 function remember(run){
  let existing=runs.get(run.id);
@@ -29,6 +29,14 @@ function collect(r,a,b,kind,cap,fields){
 }
 self.onmessage=e=>{
  const {id,jobs}=e.data;
- try{const started=performance.now(),rows=jobs.map(j=>collect(remember(j.run),j.a,j.b,j.kind,j.cap,j.fields||[]));self.postMessage({id,rows,ms:performance.now()-started});}
+ try{const started=performance.now(),rows=jobs.map(j=>{
+  if(j.kind==='microset'){
+   const r=remember(j.run),run={end:r.end,segments:r.segments.map(z=>z.seg)};
+   // Include the crossing immediately before the selected interval to time the first beat.
+   // No samples after the requested end, and do not silently truncate a long export.
+   return VFExperiment.rangeBeats(E,run,j.a,j.b,j.cap);
+  }
+  return collect(remember(j.run),j.a,j.b,j.kind,j.cap,j.fields||[]);
+ });self.postMessage({id,rows,ms:performance.now()-started});}
  catch(e){self.postMessage({id,error:e.message||String(e)});}
 };

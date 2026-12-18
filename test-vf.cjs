@@ -1,0 +1,73 @@
+/* Run with node test-vf.cjs. Integration checks in a minimal DOM harness;
+   these exercise the actual page script, not a reimplementation. */
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const path=require('node:path'),read=p=>fs.readFileSync(path.join(__dirname,p),'utf8');
+const html=read('index.html'),elements=new Map();
+class El {
+ constructor(id='',tag='div'){this.id=id;this.tagName=tag;this.type='';this.value='';this.checked=false;this.options=[];this.children=[];this.style={};this.dataset={};this.classList={toggle(){},remove(){},add(){},contains(){return false;}};}
+ add(o){this.options.push(o);if(!this.value)this.value=o.value;}
+ append(...a){this.children.push(...a);} prepend(...a){this.children.unshift(...a);}
+ replaceChildren(){this.options=[];this.children=[];}
+ setAttribute(k,v){this[k]=v;}
+ getBoundingClientRect(){return {width:0,height:0};}
+ click(){this.onclick?.({target:this});}
+ set innerHTML(v){parse(v);this._html=v;}
+ get innerHTML(){return this._html;}
+}
+function get(id){if(!elements.has(id))elements.set(id,new El(id));return elements.get(id);}
+function parse(source){
+ for(const m of source.matchAll(/<(\w+)\b([^>]*?\bid="([^"]+)"[^>]*)>/g)){
+  const [_,tag,attr,id]=m,e=get(id);e.tagName=tag;e.type=attr.match(/\btype="([^"]+)"/)?.[1]||'';e.value=attr.match(/\bvalue="([^"]*)"/)?.[1]||'';e.checked=/\bchecked\b/.test(attr);
+  if(tag==='select'){const i=m.index+m[0].length,end=source.indexOf('</select>',i);const opts=[...source.slice(i,end).matchAll(/<option\b([^>]*)>(.*?)<\/option>/g)];for(const o of opts){let val=o[1].match(/\bvalue="([^"]+)"/)?.[1]||o[2];e.options.push({value:val});if(!e.value||/\bselected\b/.test(o[1]))e.value=val;}}
+ }
+}
+parse(html);
+const doc={getElementById:get,createElement:(tag)=>new El('',tag),createTextNode:t=>t,body:new El('body'),head:new El('head'),querySelector:()=>new El(),querySelectorAll:()=>[],addEventListener(){}};
+const ctx=vm.createContext({console,document:doc,performance,Date,Math,Number,URLSearchParams,location:{search:'?selftest=1'},requestAnimationFrame(){},setTimeout,clearTimeout,Option:function(label,value){this.label=label;this.value=value;},devicePixelRatio:1,Blob,URL});
+ctx.window=ctx;ctx.globalThis=ctx;
+for(const f of ['physics.js','experiment-tools.js'])vm.runInContext(read(f),ctx,{filename:f});
+const scripts=[...html.matchAll(/<script(?: [^>]*)?>([\s\S]*?)<\/script>/g)].map(m=>m[1]).filter(s=>s.trim());
+for(const [i,s] of scripts.entries())vm.runInContext(s,ctx,{filename:'index-script-'+i});
+const ev=s=>vm.runInContext(s,ctx),j=s=>JSON.parse(ev('JSON.stringify('+s+')'));
+assert.match(doc.body.dataset.test,/^PASS/);console.log(doc.body.dataset.test);
+const g=j('(()=>{const p={...defaults(),pressure:0,drive:false,compensation:100};return {ratio:VFPhysical.model({...p,gravity:p.gravity*1.01},20).w/VFPhysical.model(p,20).w,equator:VFExperiment.normalGravity(0),pole:VFExperiment.normalGravity(90)}})()');
+assert.ok(Math.abs(g.ratio-Math.sqrt(1.01))<1e-12&&g.equator<g.pole);console.log('Gravity:',g);
+ev("schedulePerturbation('pressure',1,5.25,10.75);schedulePerturbation('temperature',-5,7.5,13.25);schedulePerturbation('humidity',10,6,12);");
+assert.throws(()=>ev("schedulePerturbation('pressure',2,6,7)"),/Overlapping/);
+ev('advance(8.25)');
+assert.equal(ev('run.end'),8.25);
+let p=j('physicalSegment(run,run.end).p');
+assert.equal(p.pressure,1013.25*1.01);assert.equal(p.temperature,19);assert.ok(Math.abs(p.humidity-55)<1e-10);
+ev('advance(11.75)');assert.equal(ev('run.end'),20);assert.deepEqual(j('run.segments.map(z=>z.t)'),[0,5.25,6,7.5,10.75,12,13.25]);
+p=j('physicalSegment(run,run.end).p');assert.equal(p.pressure,1013.25);assert.equal(p.temperature,20);assert.equal(p.humidity,50);
+const rows=j('VFExperiment.rangeBeats(VFPhysical,run,0,20)');
+console.log('Beats:',rows.length,rows.slice(4,12).map(b=>[b.t,b.amp,b.pressure,b.temperature,b.humidity]));
+assert.ok(rows.length>=18&&rows.every(x=>x.amp>0&&x.dt>0));assert.ok(rows.some(b=>b.temperature===19)&&rows.some(b=>b.humidity>50)&&rows.some(b=>b.pressure>1013.25));
+assert.ok(rows.some(b=>b.t>13.25&&b.temperature===20&&b.humidity===50&&b.pressure===1013.25));
+const range=j('VFExperiment.rangeBeats(VFPhysical,run,8,12)');assert.deepEqual(range.map(b=>b.t),rows.filter(b=>b.t>=8&&b.t<=12).map(b=>b.t));
+const csv=ev('VFExperiment.csv(VFExperiment.rangeBeats(VFPhysical,run,0,20),run.createdAt)');assert.match(csv,/timestamp_utc,simulated_time_s,seconds_per_beat,bps,amplitude_deg,pressure_hPa,temperature_C,humidity_pct/);
+assert.ok(csv.includes('1023.38250000'));console.log('CSV sample:',csv.split('\r\n').slice(0,2));
+const mst=ev('VFExperiment.mst(VFExperiment.rangeBeats(VFPhysical,run,0,20),run.createdAt,2)');assert.ok(mst.startsWith('1007\r\n'));assert.equal(mst.split('\r\n')[23].split('\t').length,7);assert.equal(mst.split('\r\n').length-24,Math.floor(rows.length/2));console.log('MST sample:',mst.split('\r\n')[23]);
+const packet=j('VFMicroSetSource(null,null)');assert.equal(packet.crossings.filter(b=>b.t>0).length,rows.length);assert.ok(packet.crossings.some(b=>b.temperature===19));
+const snap=j('snapshot()');assert.ok(snap.perturbations.every(z=>z.status==='completed'));
+ev("schedulePerturbation('pressure',-2,21,25);advance(1);");assert.ok(ev("run.perturbations.at(-1).status==='active'"));ev("advance(4)");assert.equal(ev('physicalSegment(run,run.end).p.pressure'),1013.25);
+assert.equal(ev("vfVoice.localPlan('set gravity to 9.81 meters per second squared')[0].key"),'gravity');console.log(j("vfVoice.localPlan('schedule gravity by -0.1 percent from 30 seconds to 40 seconds')"));
+ev("vfVoice.applyPlan(vfVoice.localPlan('set gravity to 9.81'))");assert.equal(ev('physicalSegment(run,run.end).p.gravity'),9.81);
+ev("schedulePerturbation('gravity',-.1,30,40);advance(15)");assert.equal(ev('physicalSegment(run,run.end).p.gravity'),9.81);assert.ok(j('run.segments.map(s=>s.t)').includes(30));
+console.log('PASS: gravity, timed boundaries, overlapping different parameters, restoration, historical beats, formats, range, popup packets, voice and snapshot.');
+// Test actual worker script & historical data reconstruction independent of the live cache.
+const workerCtx=vm.createContext({console,performance,Math,Date,self:null});
+workerCtx.self=workerCtx;workerCtx.globalThis=workerCtx;
+workerCtx.importScripts=(...files)=>files.forEach(f=>vm.runInContext(read(f.split('?')[0]),workerCtx,{filename:f}));
+vm.runInContext(read('data-worker.js'),workerCtx,{filename:'data-worker.js'});
+let reply;workerCtx.postMessage=x=>reply=x;
+workerCtx.onmessage({data:{id:1,jobs:[{run:snap,a:0,b:snap.end,kind:'microset',cap:500000,fields:[]}]}});
+assert.ok(!reply.error,reply.error);assert.equal(reply.rows[0].length,rows.length);
+assert.ok(reply.rows[0].some(b=>b.temperature===19&&b.pressure>1013.25));
+console.log('PASS: worker replay and historical environment export');
+const spoken=j("vfVoice.localPlan('decrease temperature by five percent from ten minutes to twenty minutes')");
+assert.equal(spoken[0].value,-5);assert.deepEqual(JSON.parse(spoken[0].arg),{start:600,end:1200});
+assert.equal(ev("vfVoice.localPlan('export MicroSet data as MST')[0].key"),'microMST');
+const compatibility=j("(()=>{const s={...run,segments:run.segments.map(z=>({...z,p:{...z.p}}))};for(const x of s.segments)delete x.p.gravity;return s})()");
+ctx.legacy=compatibility;ev("importRun({format:'vf-run-6',run:legacy})");assert.equal(ev("stored.at(-1).segments[0].p.gravity"),9.80665);
+console.log('PASS: spoken percent/time commands, MST command, legacy run import');

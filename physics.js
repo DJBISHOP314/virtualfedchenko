@@ -1,4 +1,4 @@
-/* Virtual Fedchenko physical pendulum engine, 0.7.7. SI internally.
+/* Virtual Fedchenko physical pendulum engine, 0.7.8. SI internally.
    Numerical RK4, pulse-edge aligned; cubic Hermite waveform interpolation.
    Model: rigid composite pendulum, uniform bob/rod temperature, approximate
    harmonic unsteady hydrodynamic impedance, molecular transition, finite-Re drag, generalized suspension. */
@@ -10,6 +10,7 @@ const rodMaterials=[['Steel',11.7e-6],['Invar',1.2e-6],['Fused silica',.55e-6],[
 const bobShapes=[['Sphere'],['Cylinder, axis along rod'],['Cylinder, axis normal to swing plane'],['Cylinder, axis along motion']];
 const defs={
  amp:[2,0,20,.01,'Initial / adjusted amplitude (°)'],
+ gravity:[9.80665,9,11,'any','Local gravity (m/s²)'],
  length:[.9936,.25,3,.000001,'Length at 20 °C (m)'],
  pressure:[1013.25,0,1200,'any','Atmospheric pressure (hPa)'],
  temperature:[20,-30,60,.01,'Ambient temperature (°C)'],
@@ -82,7 +83,7 @@ function model(p,T,Ts=T,creepLog=0,extension=0,frequencyHint=0){
  for(const [a,b] of intervals){moment1+=(b*b-a*a)/2;moment2+=(b**3-a**3)/3;
   for(const [x,w] of [[-.8611363115940526,.3478548451374538],[-.3399810435848563,.6521451548625461],[.3399810435848563,.6521451548625461],[.8611363115940526,.3478548451374538]])rodPoints.push([(a+b)/2+x*(b-a)/2,w*(b-a)/2]);}
  const rodAdded=airScale*rho*area*moment2*slipAdd(d),Ib=M*(L*L+jcm),Ir=mr*(lr*lr/3+lr*extension+extension*extension+d*d/16),Ibase=Ib+Ir+bobAdded+rodAdded;
- const K=G*(M*L+mr*(lr/2+extension)-rho*(V*L+area*moment1));
+ const K=(p.gravity??G)*(M*L+mr*(lr/2+extension)-rho*(V*L+area*moment1));
  const ks=[1,3,5,7].map(n=>(p['k'+n]??0)*(1+(p['tc'+n]??0)*1e-6*(Ts-20))*Math.exp(creepLog));
  const rt=p.relaxationTau??.318309886,x=PI*rt,dk=(p.lossAngle??0)*Math.abs(ks[0])*(1+x*x)/x,storage=dk*x*x/(1+x*x);
  const stiffness=K+ks[0]+storage;
@@ -164,9 +165,9 @@ function config(s){const p=s.p,T0=s.initial?.T??p.temperature,Ts0=s.initial?.Ts?
 function copy(x){return {...x,windows:x.windows.map(w=>({...w}))};}
 function pulse(p,dir,c){if(!p.drive)return null;let plus=dir>0,mag=plus?p.torquePlus:p.torqueMinus,width=(plus?p.widthPlus:p.widthMinus)/1000,offset=(plus?p.offsetPlus:p.offsetMinus)/1000;return mag?{dir,start:c+offset-width/2,end:c+offset+width/2,torque:dir*mag/1000}:null;}
 function initial(s,c){const p=c.p,T=temperature(p,c.T0,0),m=modelAt(c,0),prior=s.initial,theta=prior?.theta??0,v=prior?.v??(Math.sqrt(2*(potential(p,m,p.amp*D)+.5*m.storage*(p.amp*D)**2)/m.I)),ph=((Math.atan2(theta,v/m.w)%TAU)+TAU)%TAU,half=PI/m.w*(1+(1-p.compensation/100)*(Math.hypot(theta,v/m.w)**2)/16),rel=ph/PI,dir=rel<1?-1:1,next=(Math.ceil(rel+1e-10)-rel)*half;
- let x={t:0,theta,v,T,Ts:m.Ts,creepLog:m.creepLog,extension:m.extension,z:prior?.z??(m.dk>0?-v*m.rt/(1+(m.w*m.rt)**2):theta),phase:prior?.phase??ph,half,windows:[],lastCross:null,lastPos:null,peak:Math.abs(theta),loss:0,gasLoss:0,suspLoss:0,energyInt:0,elapsed:0,measurement:null};
+ let x={t:0,theta,v,T,Ts:m.Ts,creepLog:m.creepLog,extension:m.extension,z:prior?.z??(m.dk>0?-v*m.rt/(1+(m.w*m.rt)**2):theta),phase:prior?.phase??ph,half:prior?.pulseState?.half??half,windows:[],lastCross:prior?.pulseState?.lastCross??null,lastPos:null,peak:Math.abs(theta),beatPeak:prior?.beatPeak??Math.abs(theta),loss:0,gasLoss:0,suspLoss:0,energyInt:0,elapsed:0,measurement:null};
  const previousDir=-dir,previous=pulse(p,previousDir,next-half),following=pulse(p,dir,next);
- if(previous&&previous.end>0)x.windows.push(previous);if(following)x.windows.push(following);
+ if(prior?.pulseState)x.windows=prior.pulseState.windows.map(w=>({...w}));else{if(previous&&previous.end>0)x.windows.push(previous);if(following)x.windows.push(following);}
  // An initial positive BDC at t=0 is a valid start of the first cycle.
  if(Math.abs(theta)<1e-13&&v>0){x.lastCross=0;x.lastPos=0;}
  return x;}
@@ -191,7 +192,8 @@ function step(x,h,c,emit,emitCrossing){
  if(crossing){
   let lo=0,hi=1;for(let i=0;i<24;i++){let f=(lo+hi)/2,f2=f*f,f3=f2*f,y=(2*f3-3*f2+1)*a+(f3-2*f2+f)*h*v+(-2*f3+3*f2)*b+(f3-f2)*h*w;if((y>=0)===(a>=0))lo=f;else hi=f;}
   const f=(lo+hi)/2,tc=t+h*f,dir=b>=0?1:-1;
-  if(emitCrossing)emitCrossing({t:tc,dir});
+  if(emitCrossing)emitCrossing({t:tc,dir,amp:Math.max(x.beatPeak,peak)/D});
+  x.beatPeak=Math.abs(b);
   if(x.lastCross!==null&&tc>x.lastCross+1e-6)x.half=tc-x.lastCross;
   x.lastCross=tc;
   // Correct a pulse whose predicted start is still in the future.
@@ -206,6 +208,7 @@ function step(x,h,c,emit,emitCrossing){
    x.lastPos=tc;x.peak=Math.abs(b);x.loss=loss*(1-f);x.gasLoss=gasLoss*(1-f);x.suspLoss=suspLoss*(1-f);x.energyInt=energy*(1-f);x.elapsed=h*(1-f);
   }else{x.peak=Math.max(x.peak,peak);x.loss+=loss;x.gasLoss+=gasLoss;x.suspLoss+=suspLoss;x.energyInt+=energy;x.elapsed+=h;}
  }else{x.peak=Math.max(x.peak,peak);x.loss+=loss;x.gasLoss+=gasLoss;x.suspLoss+=suspLoss;x.energyInt+=energy;x.elapsed+=h;}
+ if(!crossing)x.beatPeak=Math.max(x.beatPeak,peak);
  x.t=t+h;x.theta=b;x.v=w;x.T=temperature(p,c.T0,x.t);x.Ts=suspensionTemperature(p,c.Ts0,x.t);x.creepLog=creepState(c,x.t);x.extension=extensionState(c,x.t);x.z=zz;x.phase+=phaseDelta;x.windows=x.windows.filter(z=>z.end>x.t+1e-12);
  if(!Number.isFinite(b)||!Number.isFinite(w)||!Number.isFinite(zz)||Math.abs(b)>PI/2)throw Error('Pendulum exceeded the ±90° model range. Reduce impulse magnitude or start a new run.');
 }
@@ -222,8 +225,9 @@ function state(s,t){const c=cache(s),dt=Math.max(0,t-s.t),k=Math.floor(dt/c.cfg.
  if(Math.abs(dt-k*c.cfg.block)<1e-10)return copy(c.points[k]);
  const wave=getWave(c,k),j=Math.max(0,before(wave,dt)),a=wave[j],b=wave[Math.min(j+1,wave.length-1)],h=b.t-a.t;
  if(!h)return copy(a);let f=Math.max(0,Math.min(1,(dt-a.t)/h)),f2=f*f,f3=f2*f,theta=(2*f3-3*f2+1)*a.theta+(f3-2*f2+f)*h*a.v+(-2*f3+3*f2)*b.theta+(f3-f2)*h*b.v,v=((6*f2-6*f)*a.theta+(-6*f2+6*f)*b.theta)/h+(3*f2-4*f+1)*a.v+(3*f2-2*f)*b.v;
- return {...a,t:dt,theta,v,T:temperature(c.cfg.p,c.cfg.T0,dt),Ts:suspensionTemperature(c.cfg.p,c.cfg.Ts0,dt),creepLog:creepState(c.cfg,dt),extension:extensionState(c.cfg,dt),z:a.z+f*(b.z-a.z),phase:a.phase+f*(b.phase-a.phase),measurement:b.measurement&&b.measurement.t<=dt?b.measurement:a.measurement};}
-function sample(s,t){const x=state(s,t),m=x.measurement,torque=driveAt(x,x.t)*1000,dir=x.v>=0,mm=cache(s).cfg.constant??model(s.p,x.T,x.Ts,x.creepLog,x.extension),a2=x.theta*x.theta;return{t,angle:x.theta/D,velocity:x.v/D,torque,amp:m?.amp??NaN,f:m?.f??NaN,q:m?.q??NaN,qGas:m?.qGas??NaN,qSusp:m?.qSusp??NaN,rate:m?86400*(m.f/.5-1):NaN,phase:x.phase,delay:dir?s.p.offsetPlus:s.p.offsetMinus,temperature:x.T,suspensionTemperature:x.Ts,suspensionTorque:-1000*(x.theta*(mm.ks[0]+a2*(mm.ks[1]+a2*(mm.ks[2]+a2*mm.ks[3])))+mm.dk*(x.theta-x.z)),sense:x.v/D*10};}
+ const crossed=b.lastCross!==a.lastCross&&b.lastCross!==null&&b.lastCross<=dt;const timing=crossed?b:a;
+ return {...a,t:dt,theta,v,windows:timing.windows,half:timing.half,lastCross:timing.lastCross,beatPeak:crossed?Math.abs(theta):Math.max(a.beatPeak,Math.abs(theta)),T:temperature(c.cfg.p,c.cfg.T0,dt),Ts:suspensionTemperature(c.cfg.p,c.cfg.Ts0,dt),creepLog:creepState(c.cfg,dt),extension:extensionState(c.cfg,dt),z:a.z+f*(b.z-a.z),phase:a.phase+f*(b.phase-a.phase),measurement:b.measurement&&b.measurement.t<=dt?b.measurement:a.measurement};}
+function sample(s,t){const x=state(s,t),m=x.measurement,torque=driveAt(x,x.t)*1000,dir=x.v>=0,mm=cache(s).cfg.constant??model(s.p,x.T,x.Ts,x.creepLog,x.extension),a2=x.theta*x.theta;return{t,angle:x.theta/D,velocity:x.v/D,torque,amp:m?.amp??NaN,f:m?.f??NaN,q:m?.q??NaN,qGas:m?.qGas??NaN,qSusp:m?.qSusp??NaN,rate:m?86400*(m.f/.5-1):NaN,phase:x.phase,delay:dir?s.p.offsetPlus:s.p.offsetMinus,temperature:x.T,ambientTemperature:s.p.temperature,pressure:s.p.pressure,humidity:s.p.humidity,gravity:s.p.gravity??G,suspensionTemperature:x.Ts,suspensionTorque:-1000*(x.theta*(mm.ks[0]+a2*(mm.ks[1]+a2*(mm.ks[2]+a2*mm.ks[3])))+mm.dk*(x.theta-x.z)),sense:x.v/D*10};}
 function cycles(s,end){const c=cache(s),dt=Math.max(0,end-s.t);ensure(c,Math.ceil(dt/c.cfg.block));return c.cycles.slice(0,before(c.cycles,dt)+1).map(z=>({...z,t:z.t+s.t}));}
 // Actual BDC crossings, including both swing directions; no synthetic frequency points.
 // Advance checkpoint cache without building an interpolated waveform.
@@ -234,9 +238,15 @@ function cachedCycles(s,end){const c=caches.get(s),dt=Math.max(0,end-s.t);if(!c|
 function crossings(s,end,after=-Infinity,limit=50000){
  const c=cache(s),dt=Math.max(0,end-s.t);ensure(c,Math.ceil(dt/c.cfg.block));
  const start=before(c.crossings,after-s.t)+1,stop=Math.min(before(c.crossings,dt)+1,start+limit);
- return c.crossings.slice(start,stop).map(z=>({t:z.t+s.t,dir:z.dir}));
+ return c.crossings.slice(start,stop).map(z=>({...z,t:z.t+s.t}));
 }
-function initialFrom(s,t,p,adjust){const x=state(s,t);if(adjust){const m=model(p,x.T,x.Ts,x.creepLog,x.extension),phase=Math.atan2(x.theta,x.v/m.w),a=p.amp*D;x.theta=a*Math.sin(phase);x.v=Math.sign(Math.cos(phase))*Math.sqrt(Math.max(0,2*(potential(p,m,a)-potential(p,m,x.theta)+.5*m.storage*(a*a-x.theta*x.theta))/m.I));x.z=m.dk>0?(x.theta-x.v*m.rt)/(1+(m.w*m.rt)**2):x.theta;}return{theta:x.theta,v:x.v,T:x.T,Ts:x.Ts,z:x.z,creepLog:x.creepLog,extension:x.extension,phase:x.phase};}
+function precedingCrossing(s,t){
+ const c=cache(s),dt=Math.max(0,t-s.t);ensure(c,Math.ceil(dt/c.cfg.block));
+ const i=before(c.crossings,dt-1e-8);return i>=0?{...c.crossings[i],t:c.crossings[i].t+s.t}:null;
+}
+function initialFrom(s,t,p,adjust){const x=state(s,t);if(adjust){const m=model(p,x.T,x.Ts,x.creepLog,x.extension),phase=Math.atan2(x.theta,x.v/m.w),a=p.amp*D;x.theta=a*Math.sin(phase);x.v=Math.sign(Math.cos(phase))*Math.sqrt(Math.max(0,2*(potential(p,m,a)-potential(p,m,x.theta)+.5*m.storage*(a*a-x.theta*x.theta))/m.I));x.z=m.dk>0?(x.theta-x.v*m.rt)/(1+(m.w*m.rt)**2):x.theta;x.beatPeak=Math.abs(x.theta);}const sameDrive=!adjust&&['drive','torquePlus','torqueMinus','widthPlus','widthMinus','offsetPlus','offsetMinus'].every(k=>p[k]===s.p[k]);
+ const pulseState=sameDrive?{half:x.half,lastCross:x.lastCross===null?null:x.lastCross-x.t,windows:x.windows.filter(w=>w.end>x.t).map(w=>({...w,start:w.start-x.t,end:w.end-x.t}))}:undefined;
+ return{pulseState,beatPeak:Math.max(x.beatPeak??0,Math.abs(x.theta)),theta:x.theta,v:x.v,T:x.T,Ts:x.Ts,z:x.z,creepLog:x.creepLog,extension:x.extension,phase:x.phase};}
 // Conservative equilibrium reference period from the energy integral. The
 // Maxwell branch is represented by its storage stiffness at the target frequency.
 // No damping, drive or evolving creep during this reference measurement.
@@ -299,5 +309,5 @@ function tuneDrive(p,amplitude=p.amp,creepLog=0,extension=0){
  if(Math.abs(res.drift)>Math.max(tolerance*20,amplitude*1e-6))throw Error('Drive tuning did not converge; try a smaller amplitude or simpler pulse timing.');
  return {torque:t,amplitude,estimatedLoss:loss,estimatedWork:workPerMilli*t,drift:res.drift,trialAmplitude:res.amp,frequency:res.frequency};
 }
-root.VFPhysical={advanceTo,recentCycles,cachedCycles,tuneDrive,gasImpedance,crossings,referenceFrequency,tuneLength,defs,bobMaterials,rodMaterials,bobShapes,atmosphere,model,dragTorque,sample,cycles,initialFrom,state,block:s=>cache(s).cfg.block};
+root.VFPhysical={advanceTo,recentCycles,cachedCycles,tuneDrive,gasImpedance,crossings,precedingCrossing,referenceFrequency,tuneLength,defs,bobMaterials,rodMaterials,bobShapes,atmosphere,model,dragTorque,sample,cycles,initialFrom,state,block:s=>cache(s).cfg.block};
 })(typeof window!=='undefined'?window:globalThis);
