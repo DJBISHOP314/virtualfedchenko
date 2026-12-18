@@ -71,3 +71,54 @@ assert.equal(ev("vfVoice.localPlan('export MicroSet data as MST')[0].key"),'micr
 const compatibility=j("(()=>{const s={...run,segments:run.segments.map(z=>({...z,p:{...z.p}}))};for(const x of s.segments)delete x.p.gravity;return s})()");
 ctx.legacy=compatibility;ev("importRun({format:'vf-run-6',run:legacy})");assert.equal(ev("stored.at(-1).segments[0].p.gravity"),9.80665);
 console.log('PASS: spoken percent/time commands, MST command, legacy run import');
+
+// New release: absolute steps from zero, sampled profiles, clock error and energy.
+ev("start({...defaults(),pressure:0,drive:false,compensation:100});schedulePerturbation('externalTorque',.01,2,3,'absolute');advance(4)");
+assert.equal(ev('physicalSegment(run,2.5).p.externalTorque'),.01);
+assert.equal(ev('physicalSegment(run,4).p.externalTorque'),0);
+assert.equal(ev("vfVoice.localPlan('increase temperature by one degree from 10 seconds to 20 seconds')[0].key"),'temperature');
+assert.equal(ev("JSON.parse(vfVoice.localPlan('increase temperature by one degree from 10 seconds to 20 seconds')[0].arg).mode"),'absolute');
+assert.equal(ev("vfVoice.axis('accumulated clock error')"),'clockError');
+assert.equal(ev("vfVoice.localPlan('calculate error budget')[0].key"),'budget');
+assert.equal(ev("vfVoice.localPlan('run for one week')[0].value"),604800);
+const E=workerCtx.VFPhysical,X2=workerCtx.VFExperiment;
+const nom=Object.fromEntries(Object.entries(E.defs).map(([k,v])=>[k,v[0]]));nom.drive=true;nom.decay=true;
+let profileRun={end:0,perturbations:[]};
+X2.scheduleProfile(profileRun,E.defs,'temperature',{type:'sine',amplitude:2,interval:1,period:4,seed:1},0,4);
+let pp={...nom},observed=[];
+for(let t=0;t<=4;t++){const plan=X2.boundary(profileRun,E.defs,pp,t);pp=plan.p;X2.applyBoundary(plan);observed.push(pp.temperature);}
+assert.deepEqual(observed,[20,22,20,18,20]);
+const noises=()=>{let rr={end:0,perturbations:[]},p={...nom};X2.scheduleProfile(rr,E.defs,'temperature',{type:'noise',amplitude:1,interval:1,period:4,seed:123},0,4);let a=[];for(let t=0;t<4;t++){let plan=X2.boundary(rr,E.defs,p,t);p=plan.p;X2.applyBoundary(plan);a.push(p.temperature);}return a;};assert.deepEqual(noises(),noises());
+console.log('PASS: absolute steps, deterministic profiles, voice axes and tools');
+// Native kernel testing avoids VM overhead in the extended convergence run.
+require('./physics.js');require('./study.js');const N=global.VFPhysical;
+const q={...nom,pressure:0,drive:false,compensation:100,suspensionQ:1e9};
+const seg={t:0,p:q,referenceHz:.5,steps:512,rates:{raw:.01,cycle:2,long:60}};
+const end=64*N.block(seg),split=32*N.block(seg),all=N.cycles(seg,end),ini=N.initialFrom(seg,split,q,false,true);
+const tail={t:split,p:q,referenceHz:.5,steps:512,initial:ini,rates:seg.rates};
+const got=N.cycles(tail,end).at(-1),expected=all.at(-1);
+assert.ok(Math.abs(got.clockError-expected.clockError)<.001,JSON.stringify({got,expected}));
+assert.ok(Math.abs(got.f-expected.f)<1e-9);
+const driveSeg={t:0,p:nom,referenceHz:.5,steps:512};
+const rec=N.cycles(driveSeg,12*N.block(driveSeg)).at(-1);
+assert.ok(rec.driveWork>0&&rec.bobLoss>0&&rec.rodLoss>0&&rec.viscLoss>0);
+const sum=rec.bobLoss+rec.rodLoss+rec.accessoryLoss+rec.viscLoss+rec.anelasticLoss;
+assert.ok(Math.abs(rec.q-2*Math.PI*rec.energy/sum)/rec.q<1e-10);
+const conv=global.VFStudy.convergence(nom);
+assert.ok(Math.abs(conv.coarseMsDay)<1&&Math.abs(conv.fineMsDay)<1);
+console.log('PASS: clock continuity and Q accounting; convergence',conv);
+// Exercise actual dedicated worker, including a completed checkpoint and archive.
+const runCtx=vm.createContext({console,performance,Math,Date,self:null});runCtx.self=runCtx;runCtx.globalThis=runCtx;
+runCtx.importScripts=(...files)=>files.forEach(f=>vm.runInContext(read(f.split('?')[0]),runCtx,{filename:f}));
+vm.runInContext(read('run-worker.js'),runCtx,{filename:'run-worker.js'});
+const p0={...nom,pressure:0,humidity:0,drive:false,compensation:100};
+let workerRun={id:'long',name:'Worker continuity',end:0,perturbations:[],segments:[{t:0,p:p0,rates:{raw:.01,cycle:2,long:60},phase:0,event:'Run started',referenceHz:.5,steps:512}]};
+const target=N.block(workerRun.segments[0])*513;
+let lastReply;runCtx.postMessage=m=>{lastReply=m;if(m.replace)workerRun.segments[0]=m.replace;workerRun.segments.push(...m.segments);for(const a of m.archives)workerRun.segments[a.index].longData=a.rows;workerRun.end=m.end;workerRun.perturbations=m.perturbations;};
+runCtx.onmessage({data:{run:JSON.parse(JSON.stringify(workerRun)),target}});
+assert.equal(lastReply.done,true);assert.ok(!lastReply.error,lastReply.error);assert.equal(workerRun.end,target);assert.ok(workerRun.segments.length>=2);assert.ok(workerRun.segments[0].longData.length>5);
+const workerExpected=N.sample({...workerRun.segments[0],longData:undefined},target);
+assert.ok(Math.abs(lastReply.measurement.clockError-workerExpected.clockError)<.001);
+workerCtx.onmessage({data:{id:2,jobs:[{run:workerRun,a:0,b:workerRun.end,kind:'long',cap:50000,fields:['t','clockError']}]}});
+assert.ok(!reply.error,reply.error);assert.ok(reply.rows[0].length>5);
+console.log('PASS: long worker, checkpoint, clock error continuity and archived slow stream.');

@@ -8,25 +8,25 @@ const normalGravity=(latitude,height=0)=>{
  const s=Math.sin(latitude*Math.PI/180)**2;
  return 9.7803253359*(1+.00193185265241*s)/Math.sqrt(1-.00669437999013*s)-3.086e-6*height;
 };
-function perturbedValue(defs,key,baseline,percent){
- if(!isParameter(defs,key)||!Number.isFinite(baseline)||!Number.isFinite(percent)||percent===0)throw Error('Choose a numerical physical parameter and a nonzero signed percentage.');
- const value=baseline*(1+percent/100),d=defs[key];
- if(baseline===0)throw Error(d[4]+' is zero. A percentage change cannot perturb zero; choose a nonzero baseline.');
+function perturbedValue(defs,key,baseline,percent,mode="percent"){
+ if(!isParameter(defs,key)||!Number.isFinite(baseline)||!Number.isFinite(percent)||percent===0)throw Error('Choose a numerical physical parameter and a nonzero signed change.');
+ const value=mode==="absolute"?baseline+percent:baseline*(1+percent/100),d=defs[key];
+ if(mode!=="absolute"&&baseline===0)throw Error(d[4]+' is zero. A percentage change cannot perturb zero; choose a nonzero baseline.');
  if(!Number.isFinite(value)||value<d[1]||value>d[2])throw Error(d[4]+' would become '+value+'; allowed range '+d[1]+' to '+d[2]+'.');
  return value;
 }
-function schedule(r,defs,key,percent,start,end){
+function schedule(r,defs,key,percent,start,end,mode="percent"){
  if(!isParameter(defs,key))throw Error('Choose a continuous physical parameter.');
- if(![percent,start,end].every(Number.isFinite)||!percent||start<r.end||end<=start||end>315360000)throw Error('Enter a nonzero signed percent, start at or after the current elapsed time, and end after start (up to ten years).');
+ if(![percent,start,end].every(Number.isFinite)||!percent||start<r.end||end<=start||end>315360000)throw Error('Enter a nonzero signed change, start at or after the current elapsed time, and end after start (up to ten years).');
  const list=r.perturbations??(r.perturbations=[]);
  if(list.length>=100)throw Error('Maximum 100 perturbations per run.');
  if(list.some(e=>e.key===key&&['pending','active'].includes(e.status)&&start<e.end&&end>e.start))throw Error('Overlapping perturbations of the same parameter are not allowed. Different parameters may overlap.');
- const event={id:(list.at(-1)?.id??0)+1,key,percent,start,end,status:'pending'};
+ const event={id:(list.at(-1)?.id??0)+1,key,percent,mode,start,end,status:'pending'};
  list.push(event);return event;
 }
 function nextBoundary(r,target){
  let t=Infinity;
- for(const e of r.perturbations??[]){const b=e.status==='pending'?e.start:e.status==='active'?e.end:Infinity;if(b<=target&&b<t)t=b;}
+ for(const e of r.perturbations??[]){const b=e.status==='pending'?e.start:e.status==='active'?Math.min(e.end,e.next??Infinity):Infinity;if(b<=target&&b<t)t=b;}
  return t;
 }
 function boundary(r,defs,p,t){
@@ -35,11 +35,29 @@ function boundary(r,defs,p,t){
  const starting=(r.perturbations??[]).filter(e=>e.status==='pending'&&e.start===t);
  const q={...p},updates=[],messages=[];
  for(const e of ending){q[e.key]=e.baseline;updates.push([e,{status:'completed'}]);messages.push(defs[e.key][4]+' restored to '+e.baseline);}
- for(const e of starting){const base=q[e.key],value=perturbedValue(defs,e.key,base,e.percent);q[e.key]=value;updates.push([e,{status:'active',baseline:base,value}]);messages.push(defs[e.key][4]+' '+(e.percent>0?'+':'')+e.percent+'% ('+base+' → '+value+')');}
+ for(const e of [...starting,...(r.perturbations??[]).filter(e=>e.status==='active'&&e.next===t&&e.end!==t)]){
+  const base=e.status==='active'?e.baseline:q[e.key],i=e.status==='active'?(e.index??0)+1:0;
+  let value,next;
+  if(e.profile){const v=e.profile;let amount=0;
+   if(v.type==='sine')amount=v.amplitude*Math.sin(2*Math.PI*i*v.interval/v.period);
+   else if(v.type==='noise'){let n=(v.seed+i*2654435761)>>>0;n=Math.imul(n^(n>>>16),0x21f0aaad);n=Math.imul(n^(n>>>15),0x735a2d97);amount=v.amplitude*(2*((n^(n>>>15))>>>0)/4294967295-1);}
+   else if(v.type==='csv')amount=v.values[i][1]-base;
+   value=amount===0?base:perturbedValue(defs,e.key,base,amount,'absolute');
+   next=v.type==='csv'?(v.values[i+1]?.[0]??e.end):e.start+(i+1)*v.interval;
+  }else value=perturbedValue(defs,e.key,base,e.percent,e.mode);
+  q[e.key]=value;updates.push([e,{status:'active',baseline:base,value,index:i,next}]);messages.push(defs[e.key][4]+' '+(e.profile?e.profile.type+' sample':(e.percent>0?'+':'')+e.percent+(e.mode==='absolute'?' units':'%'))+' ('+base+' → '+value+')');
+ }
  return {p:q,updates,messages};
 }
+function scheduleProfile(r,defs,key,spec,start,end){
+ if(!isParameter(defs,key))throw Error('Choose a continuous physical parameter.');
+ if(!['sine','noise','csv'].includes(spec.type))throw Error('Choose a profile type.');
+ if(spec.type==='csv'){if(!Array.isArray(spec.values)||!spec.values.length||spec.values[0][0]!==start||spec.values.some(([t,v],i)=>!Number.isFinite(t)||!Number.isFinite(v)||v<defs[key][1]||v>defs[key][2]||t>=end||(i&&t<=spec.values[i-1][0])))throw Error('Invalid CSV times or parameter range.');}
+ else if(![spec.amplitude,spec.interval,spec.period,spec.seed].every(Number.isFinite)||spec.amplitude<0||spec.interval<=0||spec.period<=0||Math.ceil((end-start)/spec.interval)>10000)throw Error('Enter valid amplitude, interval, period and seed; maximum 10,000 samples per profile.');
+ const event=schedule(r,defs,key,1,start,end,'absolute');event.profile=spec;return event;
+}
 function applyBoundary(plan){for(const [e,u] of plan.updates)Object.assign(e,u);}
-function crossings(E,r,after=-Infinity,limit=500000,stopAt=r.end){
+function crossings(E,r,after=-Infinity,limit=500000,stopAt=r.end,release=false){
  const out=[],segs=r.segments;
  for(let i=0;i<segs.length&&out.length<limit;i++){
   const seg=segs[i],stop=Math.min(stopAt,i+1<segs.length?segs[i+1].t:r.end);
@@ -48,6 +66,7 @@ function crossings(E,r,after=-Infinity,limit=500000,stopAt=r.end){
   if(i>0&&a.length&&/^(?:amp =|Nominal settings restored|Configuration loaded)/i.test(seg.event)){
    const first=E.crossings(seg,stop,-Infinity,1)[0];if(first&&Math.abs(first.t-a[0].t)<1e-8)a[0].discontinuity=true;
   }
+  if(release)E.release(seg);
   for(const z of a){if(out.length&&z.t<=out.at(-1).t+1e-8)continue;
    let j=i;while(j+1<segs.length&&segs[j+1].t<=z.t+1e-10)j++;
    const p=segs[j].p;out.push({...z,pressure:p.pressure,temperature:p.temperature,humidity:p.humidity,gravity:p.gravity??9.80665});
@@ -55,14 +74,14 @@ function crossings(E,r,after=-Infinity,limit=500000,stopAt=r.end){
  }
  return out;
 }
-function rangeBeats(E,r,a,b,cap=500000){
+function rangeBeats(E,r,a,b,cap=500000,release=false){
  // Locate the last BDC strictly before the interval, even across a parameter boundary.
  let previous=null;
  for(let i=r.segments.length-1;i>=0;i--){const seg=r.segments[i],stop=Math.min(a,i+1<r.segments.length?r.segments[i+1].t:r.end);
   if(stop<seg.t)continue;const z=E.precedingCrossing(seg,stop);
   if(z){previous=z;break;}
  }
- const records=crossings(E,r,previous?previous.t-1e-7:a-1e-7,cap+2,b);
+ const records=crossings(E,r,previous?previous.t-1e-7:a-1e-7,cap+2,b,release);
  if(records.length>=cap+2)throw Error('Too many MicroSet beats in selected interval; choose a shorter time range.');
  return appendBeats(records).rows.filter(z=>z.t>=a-1e-9&&z.t<=b+1e-9);
 }
@@ -101,5 +120,5 @@ function mst(raw,epoch,n=1){
   return [' '+b.dt.toFixed(12),time,Number.isFinite(b.amp)?b.amp.toFixed(6):'0.000000',(b.pressure/33.8638866667).toFixed(6),(b.temperature*1.8+32).toFixed(6),b.humidity.toFixed(6),'0.000000000'].join('\t');};
  return [...header,...rows.map(line)].join('\r\n')+'\r\n';
 }
-root.VFExperiment={isParameter,normalGravity,perturbedValue,schedule,nextBoundary,boundary,applyBoundary,crossings,rangeBeats,appendBeats,groupedBeats,csv,mst};
+root.VFExperiment={scheduleProfile,isParameter,normalGravity,perturbedValue,schedule,nextBoundary,boundary,applyBoundary,crossings,rangeBeats,appendBeats,groupedBeats,csv,mst};
 })(typeof window!=='undefined'?window:globalThis);

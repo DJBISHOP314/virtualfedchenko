@@ -1,8 +1,40 @@
-# Virtual Fedchenko
+# Virtual Pendulum Laboratory
+
+**Dave Bishop, Boston University**
 
 A browser-based precision pendulum laboratory.
 
 [Open the simulator](https://djbishop314.github.io/virtualfedchenko/)
+
+## Release 0.8.0 — general-purpose pendulum laboratory
+
+The public URL and repository remain unchanged. This release is the basis for future Fedchenko-specific models; no Fedchenko suspension or electrical drive model has been added yet.
+
+### Physics and experiments
+
+- **Clock error (ms)** is the signed difference between ideal elapsed clock time and simulated reference time, evaluated at each actual BDC beat: (1000[N/(2 f_{ref}) - t_N]). Positive is fast. Set the reference frequency for a new run (default 0.5 Hz). Clock error is maintained through timed parameter changes and numerical checkpoints. The rate in seconds/day is relative to the same reference. Older run files lack continuous beat-count state; their accumulated clock error is unavailable.
+- **External disturbances:** continuous signed external torque, plus sinusoidal torque with independent amplitude, frequency and phase. For a finite mechanical impulse, schedule an **absolute** external torque change over a short interval; angular impulse is torque times duration. This is an equivalent torque model, not an applied base-acceleration geometry model.
+- **Energy accounting:** plot or export mechanical energy, drive/external work, and dissipative energy per measured cycle, in µJ. Bob, rod, accessory, viscous suspension and anelastic suspension loss channels have separate equivalent Q values. Each contribution obeys (1/Q_i = E_{loss,i}/(2πar E)); the reciprocal contributions add. Thermal and geometry changes can exchange energy with the pendulum; drive minus loss alone need not equal mechanical energy change during parameter variations. A cycle interrupted by a physical parameter change is not treated as a completed stationary cycle.
+- **Timed perturbations:** select relative percent or absolute parameter units. For example, temperature +1 °C from 600–1200 s, pressure −10 hPa, or external torque +0.02 mN·m from 30–30.1 s (2 µN·m·s angular impulse).
+- **Profiles and noise:** select a parameter, sine or deterministic seeded uniform noise, peak deviation, start/end, update interval, period (sine), and seed. Values are held between samples and the baseline is restored at the end. Choose short update intervals for smoother changes; identical seeds reproduce identical noise sequences. The noise model is sampled parameter noise, not a calibrated power spectral density.
+- **Environment CSV:** import numeric columns with header time_s,temperature_C,pressure_hPa,humidity_pct (time plus any subset of sensor columns). Times must be strictly increasing elapsed simulation seconds; set profile end later than last sample. Values are absolute. Each column is an independent profile, max 10,000 samples. Profile changes, pressure, temperature, and humidity appear in historical observations and MicroSet readings.
+
+### Error budget and numerical accuracy
+
+Select **Experiments & data → Calculate error budget**. The worker computes local signed sensitivities by independent finite-difference trials with unretuned geometry and drive, equilibrated initial temperatures and the specified initial amplitude. Reports ppm per parameter unit, equivalent ms/day per unit, and difference intervals. One-sided differences are used at bounds. The loss table reports mean per-cycle dissipation, equivalent Q and percent contribution. Export the table as CSV. An additional continuous parameter and step size are selectable. These are local short-run sensitivity coefficients, not an RSS estimate of real-world uncertainty; multiply by measured fluctuations and account for correlations to estimate an uncertainty budget.
+
+**Check numerical convergence** repeats the nominal short experiment with 512, 1024 and 2048 steps per nominal cycle (pulse boundary subdivision and additional vibration/anelastic restrictions still apply). It compares frequency differences in equivalent ms/day. In the default driven model the benchmark gave 0.0151 ms/day (512 vs 2048) and 0.000838 ms/day (1024 vs 2048). That is a test of integration convergence over the benchmark, not proof of physical accuracy or month-long stability. The user can select a higher integration resolution before starting a run.
+
+### Long-duration experiments and data
+
+- Advance simulation uses a dedicated background integration worker; choose a duration or use the one-week/30-day presets. Progress, estimated time remaining, and a Stop advance control are provided. The completed portion of a stopped run is kept. Keep the page open and the device awake. The simulation still resolves every oscillation, so week/month runs may take many minutes or hours depending on settings and hardware. No artificial fast extrapolation is used.
+- Continuation checkpoints occur every 512 nominal cycles; cycle timing and dissipation accounting carry across numerical checkpoints, and physical parameter changes retain continuous position, velocity, temperature and beat count. Completed segments archive their exact slow-stream samples when the chosen long-term interval is 60 s or greater. Shorter intervals and raw/cycle/MicroSet data are reconstructed on demand in a worker. Use Long term sampling for month-scale plots; export large raw/cycle datasets in time chunks. Data worker requests retain existing sample-count limits.
+- Save a selected run into **browser storage** (IndexedDB) and restore it in a later session. Storage is local to that browser and site, and can be cleared by browser settings. Portable run JSON (vf-run-8) remains the reliable external backup.
+- Export an **experiment protocol** JSON, or repeat the selected run protocol. A protocol contains initial settings, recording intervals, reference frequency, resolution, duration, scheduled absolute/relative disturbances and profiles (including seeds). It does not capture manual parameter edits mid-run; reproduce those with schedules when repeatability matters. Importing/repeating starts a new independent run and advances it with the specified protocol.
+- In Analysis, use Compare and Additional runs (multi-select) to overlay several saved runs with common axes. FFT still requires a uniformly sampled interval.
+- New local voice commands include “Plot accumulated clock error versus time”, “Increase temperature by one degree from 10 seconds to 20 seconds”, “Calculate error budget”, “Check numerical convergence”, “Save run to browser”, “Restore browser runs”, “Export experiment protocol”, and “Repeat experiment protocol”. File selection and arbitrary combined natural-language commands may still require keyboard interaction or a configured AI interpreter.
+
+Regression tests: `node test-vf.cjs`. New checks cover absolute steps from zero, reproducible sampled profiles, BDC clock continuity across a checkpoint, energy-loss Q identity, the convergence benchmark, long integration worker, archived slow stream, voice commands and legacy imports. Full week/month duration validation remains future testing.
 
 ## Release 0.7.8
 
