@@ -98,13 +98,13 @@ function projectRows(rows,x,y){const out=[];for(const row of rows){const z={...r
 const syncAnalysis=analysis;
 let analysisGeneration=0;
 analysis=function(){
- const generation=++analysisGeneration,r=lookup($('arun').value),x=$('xvar').value,y=$('yvar').value,kind=$('arate').value,a=+$('astart').value||0,b=+$('aend').value||r.end,compare=$('compare').value,fields=axisFields(x,y),runs=[r,...(compare?[lookup(compare)]:[])],jobs=runs.map((rr,i)=>({run:rr,a,b:i?(+$('aend').value||rr.end):b,kind,cap:50000,fields}));
+ cancelDataJob();const generation=++analysisGeneration,r=lookup($('arun').value),x=$('xvar').value,y=$('yvar').value,kind=$('arate').value,a=+$('astart').value||0,b=+$('aend').value||r.end,compare=$('compare').value,fields=axisFields(x,y),runs=[r,...(compare?[lookup(compare)]:[])],jobs=runs.map((rr,i)=>({run:rr,a,b:i?(+$('aend').value||rr.end):b,kind,cap:50000,fields}));
  $('stats').textContent='Preparing data…';$('extra').textContent='You can change screens while data are reconstructed.';
  (async()=>{try{
   let rows=kind==='cycle'?jobs.map(j=>cachedJob(j.run,j.a,j.b,fields)):jobs.map(()=>null);
   const missing=jobs.map((j,i)=>rows[i]===null?i:-1).filter(i=>i>=0);
   if(missing.length){const result=await getData(missing.map(i=>jobs[i]),'analysis');missing.forEach((i,k)=>rows[i]=result.rows[k]);}
-  if(tab!=='analysis'||generation!==analysisGeneration)return;
+  if(tab!=='analysis'||generation!==analysisGeneration)return;if($('xvar').value!==x||$('yvar').value!==y||$('arate').value!==kind||$('compare').value!==compare||lookup($('arun').value)!==r){$('stats').textContent='Settings changed. Select Analyze to refresh.';$('extra').textContent='';return;}
   let prepared=rows.map(z=>projectRows(z,x,y)),i=0,previous=samples;
   try{samples=()=>prepared[i++]||[];syncAnalysis();}finally{samples=previous;}
  }catch(e){if(tab==='analysis'&&generation===analysisGeneration&&e.message!=='Cancelled'){$('stats').textContent=e.message;$('extra').textContent='';plot('analysisPlot',[],'','');}}})();
@@ -115,12 +115,12 @@ history=function(){
  const r=lookup($('hrun').value),span=Math.max(.005,+$('hspan').value||8),b=$('follow').checked?r.end:clamp(+$('hend').value||0,0,r.end),a=Math.max(0,b-span),mode=$('hmode').value,u=mode==='wave'?$('upper').value:'amp',l=mode==='wave'?$('lower').value:'f',stamp=[r.id,a,b,mode,u,l].join('|'),now=performance.now();
  $('scrub').max=Math.max(r.end,.00001);$('hend').value=b.toFixed(6);$('scrub').value=b;$('range').textContent=a.toFixed(3)+' – '+b.toFixed(3)+' s';
  const eventStamp=r.id+'|'+r.segments.length+'|'+r.segments.at(-1).event;if(eventStamp!==historyEventsStamp){historyEventsStamp=eventStamp;$('events').replaceChildren();for(let s of r.segments.slice().reverse().slice(0,300)){let tr=document.createElement('tr');for(let txt of [s.t.toFixed(6),s.event]){let td=document.createElement('td');td.textContent=txt;tr.append(td)}$('events').append(tr);}}
- if(stamp===historyStamp||historyPending||now-historyRequestedAt<350)return;
+ if(stamp===historyStamp)return;if(historyPending){if(!$('follow').checked||!running){historyGeneration++;historyPending=false;cancelDataJob();}else return;}if(running&&$('follow').checked&&now-historyRequestedAt<350)return;
  historyStamp=stamp;historyRequestedAt=now;historyPending=true;const generation=++historyGeneration,markers=r.segments.slice(1).map(s=>s.t);
  (async()=>{try{let rows=mode!=='wave'?cachedJob(r,a,b,['t','amp','f']):null;if(rows===null){const result=await getData([{run:r,a,b,kind:mode==='wave'?'grid':'cycle',cap:mode==='wave'?900:50000,fields:[u,l]}],'history');rows=result.rows[0];}
  if(tab==='history'&&generation===historyGeneration)plot('historyPlot',[{name:vars[u],color:colors[0],data:rows.map(z=>[z.t,z[u]])},{name:vars[l],color:colors[1],data:rows.map(z=>[z.t,z[l]])}],'Simulated time (s)','',markers,true);
  }catch(e){if(tab==='history'&&e.message!=='Cancelled')$('range').textContent=e.message;}
- finally{if(generation===historyGeneration){historyPending=false;if(tab==='history'&&$('follow').checked&&running)dirty=true;}}})();
+ finally{if(generation===historyGeneration){historyPending=false;if(tab==='history')dirty=true;}}})();
 };
 const oldNav=$('nav').onclick;$('nav').onclick=e=>{if(!e.target.dataset.tab)return;const next=e.target.dataset.tab;if(next!==tab){analysisGeneration++;historyGeneration++;historyPending=false;historyStamp='';historyRequestedAt=-Infinity;cancelDataJob();}oldNav(e);};
 
