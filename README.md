@@ -4,7 +4,7 @@
 
 A browser-based precision pendulum laboratory.
 
-[Open the simulator](https://djbishop314.github.io/virtualfedchenko/)
+**The Virtual Pendulum Laboratory has moved.** [Open the current VPL](https://djbishop314.github.io/virtualpendulum/) or visit its [dedicated repository](https://github.com/DJBISHOP314/virtualpendulum). This original repository/site remains a compatibility entry point and preserves the VPL development history and existing AI-service source. Future VPL development takes place in `virtualpendulum`.
 
 ## Release 0.9.0 — Noise Laboratory
 
