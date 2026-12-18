@@ -226,6 +226,11 @@ function state(s,t){const c=cache(s),dt=Math.max(0,t-s.t),k=Math.floor(dt/c.cfg.
 function sample(s,t){const x=state(s,t),m=x.measurement,torque=driveAt(x,x.t)*1000,dir=x.v>=0,mm=cache(s).cfg.constant??model(s.p,x.T,x.Ts,x.creepLog,x.extension),a2=x.theta*x.theta;return{t,angle:x.theta/D,velocity:x.v/D,torque,amp:m?.amp??NaN,f:m?.f??NaN,q:m?.q??NaN,qGas:m?.qGas??NaN,qSusp:m?.qSusp??NaN,rate:m?86400*(m.f/.5-1):NaN,phase:x.phase,delay:dir?s.p.offsetPlus:s.p.offsetMinus,temperature:x.T,suspensionTemperature:x.Ts,suspensionTorque:-1000*(x.theta*(mm.ks[0]+a2*(mm.ks[1]+a2*(mm.ks[2]+a2*mm.ks[3])))+mm.dk*(x.theta-x.z)),sense:x.v/D*10};}
 function cycles(s,end){const c=cache(s),dt=Math.max(0,end-s.t);ensure(c,Math.ceil(dt/c.cfg.block));return c.cycles.slice(0,before(c.cycles,dt)+1).map(z=>({...z,t:z.t+s.t}));}
 // Actual BDC crossings, including both swing directions; no synthetic frequency points.
+// Advance checkpoint cache without building an interpolated waveform.
+function advanceTo(s,end){const c=cache(s);ensure(c,Math.ceil(Math.max(0,end-s.t)/c.cfg.block));}
+function recentCycles(s,end,n){const c=cache(s),dt=Math.max(0,end-s.t);ensure(c,Math.ceil(dt/c.cfg.block));const j=before(c.cycles,dt)+1;return c.cycles.slice(Math.max(0,j-n),j).map(z=>({...z,t:z.t+s.t}));}
+// Return already calculated measurements only. Never reconstruct an imported run on the UI thread.
+function cachedCycles(s,end){const c=caches.get(s),dt=Math.max(0,end-s.t);if(!c||dt>(c.points.length-1)*c.cfg.block+1e-10)return null;return c.cycles.slice(0,before(c.cycles,dt)+1).map(z=>({...z,t:z.t+s.t}));}
 function crossings(s,end,after=-Infinity,limit=50000){
  const c=cache(s),dt=Math.max(0,end-s.t);ensure(c,Math.ceil(dt/c.cfg.block));
  const start=before(c.crossings,after-s.t)+1,stop=Math.min(before(c.crossings,dt)+1,start+limit);
@@ -294,5 +299,5 @@ function tuneDrive(p,amplitude=p.amp,creepLog=0,extension=0){
  if(Math.abs(res.drift)>Math.max(tolerance*20,amplitude*1e-6))throw Error('Drive tuning did not converge; try a smaller amplitude or simpler pulse timing.');
  return {torque:t,amplitude,estimatedLoss:loss,estimatedWork:workPerMilli*t,drift:res.drift,trialAmplitude:res.amp,frequency:res.frequency};
 }
-root.VFPhysical={tuneDrive,gasImpedance,crossings,referenceFrequency,tuneLength,defs,bobMaterials,rodMaterials,bobShapes,atmosphere,model,dragTorque,sample,cycles,initialFrom,state,block:s=>cache(s).cfg.block};
+root.VFPhysical={advanceTo,recentCycles,cachedCycles,tuneDrive,gasImpedance,crossings,referenceFrequency,tuneLength,defs,bobMaterials,rodMaterials,bobShapes,atmosphere,model,dragTorque,sample,cycles,initialFrom,state,block:s=>cache(s).cfg.block};
 })(typeof window!=='undefined'?window:globalThis);
