@@ -1,4 +1,4 @@
-/* Virtual Fedchenko physical pendulum engine, 0.7.5. SI internally.
+/* Virtual Fedchenko physical pendulum engine, 0.7.7. SI internally.
    Numerical RK4, pulse-edge aligned; cubic Hermite waveform interpolation.
    Model: rigid composite pendulum, uniform bob/rod temperature, approximate
    harmonic unsteady hydrodynamic impedance, molecular transition, finite-Re drag, generalized suspension. */
@@ -34,8 +34,8 @@ const defs={
  accessoryPosition:[1.1224,0,4,.0001,'Accessory distance from pivot (m)'],
  accessorySize:[10,.01,1000,.01,'Accessory characteristic diameter (mm)'],
  thermalTau:[600,0,864000,1,'Thermal time constant (s)'],
- torquePlus:[.12,0,100,.001,'Positive impulse torque (mN·m)'],
- torqueMinus:[.12,0,100,.001,'Negative impulse magnitude (mN·m)'],
+ torquePlus:[0.703163822,0,100,.000001,'Positive impulse torque (mN·m)'],
+ torqueMinus:[0.703163822,0,100,.000001,'Negative impulse magnitude (mN·m)'],
  widthPlus:[50,1,250,1,'Positive pulse width (ms)'],
  widthMinus:[50,1,250,1,'Negative pulse width (ms)'],
  offsetPlus:[0,-200,200,.1,'Positive pulse center from BDC (ms)'],
@@ -258,5 +258,41 @@ function tuneLength(p,target=.5,amplitude=p.amp,creepLog=0,extension=0){
  if(!roots.length)throw Error('Target frequency is not reachable within the 0.25–3 m bob position range for these settings.');
  const length=roots.sort((a,b)=>Math.abs(a-current)-Math.abs(b-current))[0];return {length,delta:length-current,frequency:referenceFrequency({...p,length},amplitude,target,creepLog,extension),target,amplitude,temperature:p.temperature,approximate:(p.lossAngle??0)>0&&p.k1!==0};
 }
-root.VFPhysical={gasImpedance,crossings,referenceFrequency,tuneLength,defs,bobMaterials,rodMaterials,bobShapes,atmosphere,model,dragTorque,sample,cycles,initialFrom,state,block:s=>cache(s).cfg.block};
+// Tune equal positive/negative impulse magnitudes, preserving widths and phase.
+// Start each private trial at the requested amplitude and equilibrium temperature;
+// evaluate the actual driven peak-amplitude drift after initial pulse transients.
+function tuneDrive(p,amplitude=p.amp,creepLog=0,extension=0){
+ if(!Number.isFinite(amplitude)||amplitude<.01||amplitude>20)throw Error('Drive tuning amplitude must be 0.01–20 degrees.');
+ const q={...p,amp:amplitude,drive:true,creep:0,stretch:0},m=model(q,q.temperature,q.temperature,creepLog,extension);
+ const f=referenceFrequency(q,amplitude,m.w/TAU,creepLog,extension),w=TAU*f,A=amplitude*D,period=1/f;
+ // Harmonic energy-balance estimate provides a starting bracket.
+ let loss=0;const N=256;
+ for(let i=0;i<N;i++){let v=A*w*Math.cos(TAU*(i+.5)/N);loss+=(dragTorque(m,v).total*v+m.b*v*v)*period/N;}
+ const xx=w*m.rt;loss+=PI*m.dk*A*A*xx/(1+xx*xx);
+ const workPerMilli=2*A/1000*(Math.sin(w*q.widthPlus/2000)*Math.cos(w*q.offsetPlus/1000)+Math.sin(w*q.widthMinus/2000)*Math.cos(w*q.offsetMinus/1000));
+ if(!(workPerMilli>0))throw Error('These pulse timings do not supply positive net work. Adjust pulse timing or width.');
+ const estimate=loss/workPerMilli;
+ // Every trial uses the same engine and crossing-based pulse scheduling as a real run.
+ const trial=torque=>{
+  const seg={t:0,p:{...q,torquePlus:torque,torqueMinus:torque},initial:{T:q.temperature,Ts:q.temperature,creepLog,extension}};
+  const z=cycles(seg,8.5*period);
+  if(z.length<6)throw Error('Unable to sustain a regular oscillation for this amplitude and timing.');
+  const a=z[2],b=z[5];return {drift:(b.amp-a.amp)/3,amp:b.amp,frequency:b.f};
+ };
+ const tolerance=Math.max(1e-10,amplitude*1e-9);
+ let lo=0,l=trial(lo);if(Math.abs(l.drift)<=tolerance)return {torque:0,amplitude,estimatedLoss:loss,estimatedWork:0,drift:l.drift,trialAmplitude:l.amp,frequency:l.frequency};
+ let hi=Math.min(100,Math.max(.00000001,estimate*1.35)),h=trial(hi);
+ while(h.drift<0&&hi<100){hi=Math.min(100,hi*2);h=trial(hi);}
+ if(l.drift>0||h.drift<0)throw Error('No sustaining equal-torque setting found within 0–100 mN·m. Check impulse phase and amplitude.');
+ let t=hi,res=h;
+ for(let i=0;i<16;i++){
+  const sec=lo-l.drift*(hi-lo)/(h.drift-l.drift),mid=sec>lo&&sec<hi?sec:(lo+hi)/2;
+  t=mid;res=trial(t);
+  if(Math.abs(res.drift)<=tolerance||hi-lo<1e-10)break;
+  if(res.drift>0){hi=t;h=res;}else{lo=t;l=res;}
+ }
+ if(Math.abs(res.drift)>Math.max(tolerance*20,amplitude*1e-6))throw Error('Drive tuning did not converge; try a smaller amplitude or simpler pulse timing.');
+ return {torque:t,amplitude,estimatedLoss:loss,estimatedWork:workPerMilli*t,drift:res.drift,trialAmplitude:res.amp,frequency:res.frequency};
+}
+root.VFPhysical={tuneDrive,gasImpedance,crossings,referenceFrequency,tuneLength,defs,bobMaterials,rodMaterials,bobShapes,atmosphere,model,dragTorque,sample,cycles,initialFrom,state,block:s=>cache(s).cfg.block};
 })(typeof window!=='undefined'?window:globalThis);
